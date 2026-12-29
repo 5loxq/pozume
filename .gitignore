@@ -8,4 +8,15 @@ ios/build/
 # Keystores gehoeren nie ins Repo (Debug-Key liegt im Benutzerprofil, siehe android/app/build.gradle)
 *.keystore
 *.jks
+# weitere Signatur-/Schluessel-Dateien (Release-Signierung, Play-Upload-Key, Zertifikate)
+*.p12
+*.pepk
+*.pem
+*.key
+android/keystore.properties
+android/app/keystore.properties
+*.idsig
+# lokale Umgebungsvariablen (EXPO_PUBLIC_*, Tokens) — Vorlagen bitte als *.example benennen
+.env
+.env.*
 android/.kotlin/
