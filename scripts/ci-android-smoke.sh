@@ -21,7 +21,7 @@ command -v adb >/dev/null 2>&1 || { echo "FEHLER: adb nicht im PATH"; exit 1; }
 
 echo "=== Geraet ==="
 adb devices -l
-echo "API-Level: $(adb shell getprop ro.build.version.sdk) (${adb shell getprop ro.product.model})"
+echo "API-Level: $(adb shell getprop ro.build.version.sdk) ($(adb shell getprop ro.product.model))"
 echo "=== APK: ${APK} ==="
 ls -la "${APK}"
 BT="$(ls -d "${ANDROID_HOME:-$HOME/Library/Android/sdk}"/build-tools/* 2>/dev/null | sort -V | tail -n 1 || true)"
