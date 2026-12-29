@@ -4,3 +4,8 @@ dist/
 *.log
 .DS_Store
 ios/build/
+
+# Keystores gehoeren nie ins Repo (Debug-Key liegt im Benutzerprofil, siehe android/app/build.gradle)
+*.keystore
+*.jks
+android/.kotlin/
