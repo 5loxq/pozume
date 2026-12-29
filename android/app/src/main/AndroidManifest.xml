@@ -1,11 +1,18 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
   <uses-permission android:name="android.permission.INTERNET"/>
-  <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"/>
+  <!-- Alte Speicherrechte entfernt (Sicherheits-Haertung): Die App liest Dateien nur
+       ueber System-Picker (GET_CONTENT / OPEN_DOCUMENT) und schreibt ausschliesslich in
+       eigene App-Verzeichnisse (cache/ und files/). Beide Rechte werden zur Laufzeit nie
+       angefragt (auf Android 6+ also nie gewaehrt) und sind ab Android 10 bedeutungslos;
+       sie stehen aber weiter in den Manifests von expo-image-picker / expo-file-system,
+       deshalb hier per tools:node="remove" aus dem zusammengefuhrten Manifest genommen.
+       Die Kamera-Berechtigung (expo-image-picker) bleibt: Foto-Anhang per Kamera. -->
+  <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" tools:node="remove"/>
+  <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" tools:node="remove"/>
   <uses-permission android:name="android.permission.RECORD_AUDIO" tools:node="remove"/>
   <uses-permission android:name="android.permission.USE_BIOMETRIC"/>
   <uses-permission android:name="android.permission.USE_FINGERPRINT"/>
   <uses-permission android:name="android.permission.VIBRATE"/>
-  <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"/>
   <queries>
     <intent>
       <action android:name="android.intent.action.VIEW"/>
@@ -13,7 +20,17 @@
       <data android:scheme="https"/>
     </intent>
   </queries>
-  <application android:name=".MainApplication" android:label="@string/app_name" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:allowBackup="true" android:theme="@style/AppTheme" android:supportsRtl="true">
+  <!-- Sicherheits-Haertung:
+       allowBackup=false              -> Kein Android-Backup / Geraeteuebergang der App-Daten. Darin liegen
+                                         (AES-verschluesselt) Server-Passwort, Notizen und Anhaenge; der
+                                         Schluessel dazu liegt im Android Keystore und wandert nicht mit -
+                                         ein uebertragenes Backup waere unbrauchbar, wuerde aber dennoch
+                                         Schluesseltext und Klartext-Dateien im Cache (Anhang-Vorschauen,
+                                         ZIP-Export) auf den Google-/PC-Backup-Strom kopieren.
+       usesCleartextTraffic=false     -> HTTP ausdruecklich verboten (ab targetSdk 28 Standard, hier
+                                         ausdruecklich festgehalten). Das Debug-Manifest hebt das fuer die
+                                         Entwicklung mit tools:replace wieder auf. -->
+  <application android:name=".MainApplication" android:label="@string/app_name" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:allowBackup="false" android:usesCleartextTraffic="false" android:theme="@style/AppTheme" android:supportsRtl="true">
     <meta-data android:name="expo.modules.updates.ENABLED" android:value="false"/>
     <meta-data android:name="expo.modules.updates.EXPO_UPDATES_CHECK_ON_LAUNCH" android:value="ALWAYS"/>
     <meta-data android:name="expo.modules.updates.EXPO_UPDATES_LAUNCH_WAIT_MS" android:value="0"/>
@@ -30,5 +47,11 @@
         <data android:scheme="de.inthielligent.pozume"/>
       </intent-filter>
     </activity>
+    <!-- Sicherheits-Haertung: Die Cropper-Activity aus expo-image-picker (Bibliothek
+         com.github.CanHub:Android-Image-Cropper) wird mit exported="true" gemergt, obwohl
+         sie nur intern per explizitem Intent gestartet wird. Jede andere App koennte sie
+         sonst mit beliebigen Extras starten. Pozume nutzt die Zuschnitt-Funktion
+         (allowsEditing) derzeit nicht; exportiert=false laesst den internen Aufruf intakt. -->
+    <activity android:name="com.canhub.cropper.CropImageActivity" android:exported="false" tools:replace="android:exported"/>
   </application>
 </manifest>
