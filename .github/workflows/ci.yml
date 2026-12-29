@@ -163,17 +163,19 @@ jobs:
           name: pozume-android-apk
           path: artifacts
 
-      # Auf den aktuellen GitHub-Runnern ist /dev/kvm fuer den Runner-Benutzer nicht lesbar/
-      # schreibbar. Die Emulator-Action schaltet dann auf "-accel off", was der neue x86_64-
-      # Emulator ablehnt ("Software CPU emulation (-accel off) is not supported") und laeuft
-      # dann in den Boot-Timeout. Die udev-Regel oeffnet das Geraet (passwortloses sudo ist auf
-      # gehosteten Runnern vorhanden).
+      # Auf den aktuellen GitHub-Runnern gehoert /dev/kvm root:kvm mit 0660. Die Emulator-Action
+      # prueft als Runner-Benutzer Lesen+Schreiben (accessSync) und schaltet sonst auf
+      # "-accel off", was der neue x86_64-Emulator ablehnt ("Software CPU emulation (-accel off)
+      # is not supported") - der Job lief dann in den Boot-Timeout, ohne die App zu installieren.
+      # Eine udev-Regel mit udevadm trigger aenderte die Rechte auf dem Runner nicht; deshalb hier
+      # die direkte Freigabe (passwortloses sudo ist auf gehosteten Runnern vorhanden) und eine
+      # harte Pruefung, die frueh und klar scheitert.
       - name: KVM fuer den Emulator freigeben
         run: |
-          ls -l /dev/kvm || true
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm trigger --name-match=kvm
           ls -l /dev/kvm
+          sudo chmod 666 /dev/kvm
+          ls -l /dev/kvm
+          test -r /dev/kvm -a -w /dev/kvm || { echo "/dev/kvm ist fuer den Runner nicht lesbar/schreibbar"; exit 1; }
 
       - name: Emulator starten und Smoke-Test ausfuehren
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
