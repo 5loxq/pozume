@@ -87,7 +87,7 @@ src/
 
 ## Roadmap
 
-- [ ] Android build + adaptive icon
+- [x] Android build + adaptive icon
 - [ ] App Store / Play Store release
 
 ## License
