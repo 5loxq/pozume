@@ -3,8 +3,10 @@
 #
 # Aufruf:  scripts/ci-android-smoke.sh <pfad-zur-apk>
 # Prueft:  APK installieren, MainActivity starten, 20 s warten, Prozess lebt (pidof),
-#          Screenshot, logcat ohne FATAL/ReactNativeJS-Fehler. Bei Crash: exit 1.
-# Ausgabe: Dateien smoke-*.png / smoke-logcat.txt im Ordner der APK (Artifact pozume-android-smoke).
+#          Screenshot, logcat ohne FATAL/ReactNativeJS-Fehler, App im Vordergrund,
+#          kein React-Fehler-Overlay (uiautomator). Bei Crash oder Overlay: exit 1.
+# Ausgabe: Dateien smoke-*.png / smoke-logcat.txt / smoke-ui.xml im Ordner der APK
+#          (Artifact pozume-android-smoke).
 set -euo pipefail
 
 APK="${1:?Benutzung: $0 <pfad-zur-apk>}"
@@ -60,13 +62,34 @@ adb logcat -d > "${OUT}/smoke-logcat.txt"
 ls -la "${OUT}"/smoke-*
 
 echo "=== logcat nach FATAL / ReactNativeJS pruefen ==="
-if grep -n -E "FATAL EXCEPTION|Fatal signal|E ReactNativeJS" "${OUT}/smoke-logcat.txt"; then
+if grep -n -E "FATAL EXCEPTION|Fatal signal|E ReactNativeJS|Unable to load script" "${OUT}/smoke-logcat.txt"; then
   echo "FEHLER: Absturz in logcat (siehe Zeilen oben)"
   exit 1
 fi
 echo "Kein FATAL, kein ReactNativeJS-Fehler in logcat."
 
-echo "=== Vordergrund-Fenster (Info) ==="
-adb shell dumpsys window 2>/dev/null | grep -E "mCurrentFocus|mFocusedApp" || true
+echo "=== Vordergrund-Fenster pruefen ==="
+FOCUS="$(adb shell dumpsys window 2>/dev/null | grep -E "mCurrentFocus" || true)"
+echo "${FOCUS}"
+if ! echo "${FOCUS}" | grep -q "${PACKAGE}"; then
+  echo "FEHLER: ${PACKAGE} ist nicht im Vordergrund (mCurrentFocus)"
+  exit 1
+fi
+
+echo "=== Sichtbare Oberflaeche: kein React-Fehler-Overlay ==="
+# Ein lebender Prozess reicht nicht als Beleg: Ein Debug-APK ohne Metro oder ein Bundle-Fehler
+# zeigt das rote React-Overlay ("Unable to load script ...", Buttons DISMISS/RELOAD), ohne
+# abzustuerzen. Die sichtbaren Texte (uiautomator) verraten das.
+if adb shell uiautomator dump /sdcard/pozume-smoke-ui.xml >/dev/null 2>&1 && \
+   adb pull /sdcard/pozume-smoke-ui.xml "${OUT}/smoke-ui.xml" >/dev/null 2>&1 && [ -s "${OUT}/smoke-ui.xml" ]; then
+  if grep -q -E "Unable to load script|Development Exception|Invariant Violation|text=\"RELOAD\"" "${OUT}/smoke-ui.xml"; then
+    echo "FEHLER: React-Fehler-Overlay sichtbar (Bundle nicht geladen oder JS-Fehler)"
+    exit 1
+  fi
+  echo "Kein Fehler-Overlay; sichtbare Texte:"
+  grep -o -E 'text="[^"]{2,80}"' "${OUT}/smoke-ui.xml" | grep -v 'text=""' | head -n 8
+else
+  echo "HINWEIS: uiautomator-Dump nicht verfuegbar - Overlay-Pruefung uebersprungen"
+fi
 
 echo "SMOKE OK: ${PACKAGE} laeuft (PID ${PID}) nach ${WAIT_SECONDS} s"
