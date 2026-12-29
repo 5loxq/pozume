@@ -1,0 +1,185 @@
+# CI fuer Pozume (Android-Fundament)
+#
+# Jobs:
+#   checks                 TypeScript-Check + API-Smoke-Test (Smoke laeuft nur, wenn die
+#                          Repo-Secrets POZNOTE_URL / POZNOTE_USER / POZNOTE_PASSWORD gesetzt sind;
+#                          sonst wird er sichtbar uebersprungen - siehe docs/TESTPLAN-APPS.md)
+#   android-apk            Release-Build (unsigiertes APK) + Signatur mit dem Standard-Android-
+#                          Debug-Keystore (kein Secret) + Artifact "pozume-android-apk" (14 Tage)
+#   android-emulator-smoke Installiert das APK auf einem API-34-Emulator, startet die App,
+#                          prueft Prozess/Screenshot/logcat (scripts/ci-android-smoke.sh)
+#
+# Keine Produktions-Signatur: Fuer einen Play-Store-Build gehoert ein eigener Keystore in
+# Repo-Secrets (siehe README "Android bauen"). Secrets stehen bei Pull Requests aus Forks
+# nicht zur Verfuegung - der Smoke-Test wird dann uebersprungen.
+#
+# Actions sind auf Commit-SHA gepinnt (Kommentar = releasegte Version).
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+# Neuere Laeufe auf demselben Branch brechen aeltere ab (spart Runner-Minuten).
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  EXPO_NO_TELEMETRY: "1"
+
+jobs:
+  checks:
+    name: Checks (tsc + Smoke)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Node 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Abhaengigkeiten (npm ci)
+        run: npm ci
+
+      - name: TypeScript-Check (npm run tsc)
+        run: npm run tsc
+
+      # Der Smoke-Test prueft die Poznote-API-Nutzung der App gegen einen echten Server und braucht
+      # deshalb Zugangsdaten. Ohne die drei Repo-Secrets laeuft er nicht - das wird hier sichtbar
+      # gemacht (Job-Summary) statt stillschweigend gruen.
+      - name: API-Smoke-Test (npm run smoke)
+        env:
+          POZNOTE_URL: ${{ secrets.POZNOTE_URL }}
+          POZNOTE_USER: ${{ secrets.POZNOTE_USER }}
+          POZNOTE_PASSWORD: ${{ secrets.POZNOTE_PASSWORD }}
+        run: |
+          if [ -z "${POZNOTE_URL}" ] || [ -z "${POZNOTE_USER}" ] || [ -z "${POZNOTE_PASSWORD}" ]; then
+            MSG="Smoke-Test UEBERSPRUNGEN: Repo-Secrets POZNOTE_URL / POZNOTE_USER / POZNOTE_PASSWORD sind nicht gesetzt (siehe docs/TESTPLAN-APPS.md, Abschnitt CI)."
+            echo "${MSG}"
+            echo ":warning: ${MSG}" >> "${GITHUB_STEP_SUMMARY}"
+            exit 0
+          fi
+          npm run smoke
+
+  android-apk:
+    name: Android APK (Release, Debug-Signatur)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      # node + npm ci werden fuer den Release-Build gebraucht: Gradle ruft "expo export:embed"
+      # auf, um das JavaScript-Bundle ins APK zu packen.
+      - name: Node 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Abhaengigkeiten (npm ci)
+        run: npm ci
+
+      - name: JDK 17
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      # Der Standard-Android-Debug-Keystore (Passwort "android", Alias "androiddebugkey") ist
+      # oeffentlich bekannt und kein Secret. android/app/build.gradle erwartet ihn unter
+      # ~/.android/debug.keystore - auf dem Runner gibt es ihn nicht, also erzeugen.
+      - name: Debug-Keystore anlegen (Standard-Android-Debug-Key)
+        run: |
+          mkdir -p "${HOME}/.android"
+          keytool -genkeypair -v -storetype PKCS12 \
+            -keystore "${HOME}/.android/debug.keystore" \
+            -storepass android -keypass android -alias androiddebugkey \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
+
+      - name: Android-SDK pruefen (vorinstalliert auf ubuntu-latest)
+        run: |
+          echo "ANDROID_HOME=${ANDROID_HOME}"
+          echo "ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT}"
+          ls "${ANDROID_HOME}/build-tools" "${ANDROID_HOME}/platforms"
+
+      # assembleRelease liefert bewusst ein UNSIGNIERTES APK (release hat kein signingConfig).
+      - name: assembleRelease (unsigniertes APK)
+        working-directory: android
+        run: ./gradlew assembleRelease --no-daemon --console=plain
+
+      - name: Mit Debug-Keystore signieren (zipalign + apksigner)
+        working-directory: android
+        run: |
+          BT="${ANDROID_HOME}/build-tools/35.0.0"
+          if [ ! -d "${BT}" ]; then
+            BT="$(ls -d "${ANDROID_HOME}"/build-tools/* | sort -V | tail -n 1)"
+          fi
+          echo "build-tools: ${BT}"
+          UNSIGNED="app/build/outputs/apk/release/app-release-unsigned.apk"
+          OUT="${GITHUB_WORKSPACE}/pozume-android-debug-signed.apk"
+          test -f "${UNSIGNED}"
+          "${BT}/zipalign" -f -p 4 "${UNSIGNED}" "${OUT}"
+          "${BT}/apksigner" sign \
+            --ks "${HOME}/.android/debug.keystore" --ks-pass pass:android \
+            --ks-key-alias androiddebugkey --key-pass pass:android \
+            "${OUT}"
+          "${BT}/apksigner" verify --verbose --print-certs "${OUT}"
+          ls -la "${OUT}"
+
+      - name: APK als Artifact hochladen
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: pozume-android-apk
+          path: pozume-android-debug-signed.apk
+          retention-days: 14
+          if-no-files-found: error
+
+  android-emulator-smoke:
+    name: Android Emulator Smoke (API 34)
+    needs: android-apk
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout (fuer scripts/ci-android-smoke.sh)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: APK aus Artifact laden
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: pozume-android-apk
+          path: artifacts
+
+      - name: Emulator starten und Smoke-Test ausfuehren
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          ram-size: 2048M
+          disable-animations: true
+          script: bash scripts/ci-android-smoke.sh artifacts/pozume-android-debug-signed.apk
+
+      # Screenshots + logcat auch bei Fehlern mitliefern.
+      - name: Screenshots und logcat als Artifact hochladen
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: pozume-android-smoke
+          path: artifacts/smoke-*
+          retention-days: 14
+          if-no-files-found: warn

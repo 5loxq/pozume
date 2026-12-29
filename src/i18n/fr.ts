@@ -42,6 +42,7 @@ export const fr: Record<TranslationKey, string> = {
   'lock.title': 'Pozume est verrouillé',
   'lock.unlock': 'Déverrouiller',
   'lock.faceId': 'Utiliser Face ID / code',
+  'lock.biometric': 'Utiliser la biométrie / le code',
   'lock.enabled': "Verrouillage de l'app activé",
   'lock.disabled': "Verrouillage de l'app désactivé",
   'settings.security': 'Sécurité',

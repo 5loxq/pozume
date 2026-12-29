@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { View, Text, ActivityIndicator, useWindowDimensions, AppState, Alert } from 'react-native';
+import { View, Text, ActivityIndicator, useWindowDimensions, AppState, Alert, BackHandler } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import LoginScreen from './src/screens/LoginScreen';
@@ -46,6 +46,30 @@ type Route =
   | { name: 'archive' }
   | { name: 'ai' }
   | { name: 'tasks' };
+
+/**
+ * Android-Zurück-Taste: Hierarchie der Ansichten. Ohne diesen Mapping würde
+ * die Hardware-/Gesten-Zurück-Taste auf jeder Unteransicht die App beenden
+ * (React Native hat kein Navigation-Back-Verhalten für eigene route-States).
+ * null = Wurzelansicht, dort gilt das Standardverhalten (App beenden).
+ * Die Zuordnung folgt den onBack-Rückgaben der Screens.
+ */
+const BACK_PARENT: Partial<Record<Route['name'], Route>> = {
+  editor: { name: 'list' },
+  folders: { name: 'list' },
+  folderNotes: { name: 'folders' },
+  kanban: { name: 'list' },
+  trash: { name: 'list' },
+  settings: { name: 'list' },
+  tagNotes: { name: 'list' },
+  tags: { name: 'list' },
+  versions: { name: 'list' },
+  reminders: { name: 'list' },
+  graph: { name: 'list' },
+  archive: { name: 'list' },
+  ai: { name: 'list' },
+  tasks: { name: 'list' },
+};
 
 function AppInner() {
   const palette = usePalette();
@@ -257,6 +281,22 @@ function AppInner() {
   }, [client, loadAllNotes]);
 
   useEffect(() => { flushOffline(); }, [flushOffline]);
+
+  // Android: Zurück-Taste/Geste schließt die aktuelle Ansicht (eine Ebene
+  // zurück) statt die App zu beenden. Offene Modals fangen den Back-Event
+  // selbst ab (onRequestClose), diese Behandlung greift erst darunter.
+  // Beim Editor ist das identisch mit dem Schließen-Button: der Editor
+  // sichert beim Unmount den Entwurf (siehe NoteEditorScreen).
+  useEffect(() => {
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (locked) return false;
+      const parent = BACK_PARENT[route.name];
+      if (!parent) return false;
+      setRoute(parent);
+      return true;
+    });
+    return () => sub.remove();
+  }, [route, locked]);
 
   useEffect(() => {
     const sub = AppState.addEventListener('change', (state) => {

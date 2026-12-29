@@ -42,6 +42,7 @@ export const es: Record<TranslationKey, string> = {
   'lock.title': 'Pozume está bloqueado',
   'lock.unlock': 'Desbloquear',
   'lock.faceId': 'Usar Face ID / código',
+  'lock.biometric': 'Usar biometría / código',
   'lock.enabled': 'Bloqueo de la app activado',
   'lock.disabled': 'Bloqueo de la app desactivado',
   'settings.security': 'Seguridad',

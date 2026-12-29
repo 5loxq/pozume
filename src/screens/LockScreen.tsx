@@ -1,5 +1,5 @@
 import React, {useEffect, useState, useMemo} from 'react';
-import { View, Text, TouchableOpacity, StyleSheet } from 'react-native';
+import { View, Text, TouchableOpacity, StyleSheet, Platform } from 'react-native';
 import * as LocalAuthentication from 'expo-local-authentication';
 import { usePalette, spacing, typeFor,
   Palette,
@@ -13,6 +13,8 @@ export default function LockScreen({ onUnlocked }: Props) {
   const type = typeFor(colors);
   // StyleSheet.create ist teuer — nur bei Palette-Wechsel neu erzeugen
   const styles = useMemo(() => getStyles(colors, type), [colors]);
+  // Android kennt kein Face ID — dort heißt der Button Biometrie (fingerprint/face)
+  const unlockLabel = t(Platform.OS === 'ios' ? 'lock.faceId' : 'lock.biometric');
   const [busy, setBusy] = useState(false);
   // Level 0: Gerät hat gar keine Sicherheit (weder Code noch Biometrie) —
   // dann bleibt nur Tap-Unlock mit deutlichem Hinweis
@@ -68,7 +70,7 @@ export default function LockScreen({ onUnlocked }: Props) {
         <Text style={styles.hint}>{t('lock.noDeviceSecurity')}</Text>
       ) : null}
       <TouchableOpacity style={styles.button} onPress={authenticate} disabled={busy}>
-        <Text style={styles.buttonText}>{noSecurity ? t('lock.tapUnlock') : t('lock.faceId')}</Text>
+        <Text style={styles.buttonText}>{noSecurity ? t('lock.tapUnlock') : unlockLabel}</Text>
       </TouchableOpacity>
     </View>
   );

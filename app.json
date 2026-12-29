@@ -17,7 +17,15 @@
       "buildNumber": "5"
     },
     "android": {
-      "package": "de.inthielligent.pozume"
+      "package": "de.inthielligent.pozume",
+      "permissions": [
+        "INTERNET"
+      ],
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon-foreground.png",
+        "monochromeImage": "./assets/adaptive-icon-monochrome.png",
+        "backgroundColor": "#F7F2E8"
+      }
     },
     "icon": "./assets/icon.png",
     "splash": {
@@ -32,7 +40,15 @@
           "mode": "broadcast"
         }
       ],
-      "expo-asset"
+      [
+        "expo-asset"
+      ],
+      [
+        "expo-image-picker",
+        {
+          "microphonePermission": false
+        }
+      ]
     ]
   }
 }

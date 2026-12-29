@@ -40,6 +40,7 @@ export const de = {
   'lock.title': 'Pozume gesperrt',
   'lock.unlock': 'Entsperren',
   'lock.faceId': 'Face ID / Codesperre verwenden',
+  'lock.biometric': 'Biometrie / Codesperre verwenden',
   'lock.enabled': 'App-Lock aktiv',
   'lock.disabled': 'App-Lock aus',
   'settings.security': 'Sicherheit',

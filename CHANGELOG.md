@@ -5,6 +5,42 @@ Entspricht den Git-Notizen (git notes) der jeweiligen Commits.
 Hinweis: Der Commit, der den Changelog aktualisiert, kann sich naturgemäß
 nicht selbst enthalten — sein Eintrag folgt mit der nächsten Aktualisierung.
 
+## Unreleased — Android-Fundament: Android-Projekt im Repo, CI (APK + Emulator-Smoke), Testplan, Mac-Check
+
+Das Fundament für die Android-App (kein Release, keine Versionserhöhung):
+
+- `android/` (Expo-Prebuild) liegt jetzt im Repository; CI baut ohne Prebuild.
+  Package `de.inthielligent.pozume`. Berechtigungen bewusst gesetzt: `INTERNET`
+  explizit, `RECORD_AUDIO` entfernt (`microphonePermission: false` beim
+  expo-image-picker-Plugin). Adaptives Icon mit Vordergrund- und Monochrom-Bild
+  (`assets/adaptive-icon-*.png`, erzeugt von `scripts/make-adaptive-icon.py`,
+  Hintergrund Elfenbein #F7F2E8).
+- Android-Zurück-Taste: Die Hardware-/Gesten-Zurück-Taste schließt jetzt die
+  aktuelle Ansicht (eine Ebene zurück, Zuordnung `BACK_PARENT` in App.tsx) statt
+  die App zu beenden.
+- Sperrbildschirm: Auf Android heißt der Button „Biometrie / Codesperre
+  verwenden“ statt „Face ID“ (neuer i18n-Schlüssel `lock.biometric` in DE/EN/ES/FR).
+- Signatur: Der Debug-Keystore liegt im Benutzerprofil (`~/.android/debug.keystore`),
+  nicht im Repo (`.gitignore`: `*.keystore`, `*.jks`). `assembleRelease` liefert
+  bewusst ein unsigniertes APK; CI signiert es für Testzwecke mit dem
+  Standard-Debug-Key (zipalign + apksigner). Ein Produktions-Keystore gehört in die
+  Repo-Secrets, nie ins Repo.
+- Build-Fix Kotlin: `kotlinVersion` in `android/build.gradle` ist 1.9.24 — das ist
+  die Version, die React Native 0.76.5 über sein Gradle-Plugin mitbringt. Der Wert
+  steuert nur die Wahl des Compose-Compilers in expo-modules-core (1.9.24 → Compose
+  1.5.14). Mit 1.9.25 brach der Build mit „Compose Compiler requires Kotlin 1.9.25 but
+  you appear to be using 1.9.24“.
+- CI (`.github/workflows/ci.yml`, Actions auf Commit-SHA gepinnt): `checks` (npm ci,
+  tsc, Smoke-Test — nur wenn die Repo-Secrets POZNOTE_URL/POZNOTE_USER/POZNOTE_PASSWORD
+  gesetzt sind, sonst sichtbar übersprungen), `android-apk` (Release-Build,
+  Debug-Signatur, Artifact `pozume-android-apk`, 14 Tage), `android-emulator-smoke`
+  (API 34, x86_64, Pixel 6: `scripts/ci-android-smoke.sh` installiert das APK, startet
+  die App, prüft nach 20 s den Prozess, Screenshot und logcat; Artifact
+  `pozume-android-smoke`).
+- Neue Dateien: `docs/TESTPLAN-APPS.md` (Mac-Vorbereitung, Poznote-Testinstanz per
+  Docker, Android-/iOS-Testfälle), `scripts/mac-dev-check.sh` (nur lesend, prüft die
+  macOS-Entwicklungsumgebung), `scripts/ci-android-smoke.sh`.
+
 ## 2026-11-22 — Zweite Geraete-Runde: Zeichnen-Canvas exakt begrenzt (Pan/Mapping-Fix), Tooltip-Aktiv-Zustaende im Rich-Editor
 
 Geraetefeedback von Roman: Mermaid funktioniert; Rich-Editor ok, aber die
