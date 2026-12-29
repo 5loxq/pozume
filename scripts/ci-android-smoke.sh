@@ -3,8 +3,11 @@
 #
 # Aufruf:  scripts/ci-android-smoke.sh <pfad-zur-apk>
 # Prueft:  APK installieren, MainActivity starten, 20 s warten, Prozess lebt (pidof),
-#          Screenshot, logcat ohne FATAL/ReactNativeJS-Fehler, App im Vordergrund,
-#          kein React-Fehler-Overlay (uiautomator). Bei Crash oder Overlay: exit 1.
+#          Screenshot, logcat ohne Absturz/ANR/React-/Bundle-Fehler (nur Prozesse der App),
+#          App im Vordergrund (bis 30 s), kein React-Fehler-Overlay (uiautomator).
+#          Bei Crash, ANR, Fehler-Overlay oder nicht sichtbarer App: exit 1.
+#          System-Dialoge (hide_error_dialogs) werden ausgeblendet, damit ein Launcher-ANR
+#          des Emulators nicht ueber der App liegt.
 # Ausgabe: Dateien smoke-*.png / smoke-logcat.txt / smoke-ui.xml im Ordner der APK
 #          (Artifact pozume-android-smoke).
 set -euo pipefail
@@ -30,6 +33,14 @@ BT="$(ls -d "${ANDROID_HOME:-$HOME/Library/Android/sdk}"/build-tools/* 2>/dev/nu
 if [ -n "${BT}" ] && [ -x "${BT}/aapt" ]; then
   "${BT}/aapt" dump badging "${APK}" | grep -E "^package:" || true
 fi
+
+echo "=== System-Dialoge ausblenden (hide_error_dialogs) ==="
+# Direkt nach dem Boot meldet der Pixel-Launcher auf dem 2-Kern-CI-Emulator gern eine ANR
+# ("Application Not Responding"); der Dialog liegt dann ueber der App und verdraengt sie aus
+# dem Vordergrund - ein Emulator-Artefakt, kein App-Befund (Run 52548497384). Die Einstellung
+# blendet nur die Systemdialoge aus; eine ANR unserer App wird weiterhin erkannt: Ohne Dialog
+# beendet das System den Prozess (pidof leer) und "ANR in <paket>" steht im logcat.
+adb shell settings put global hide_error_dialogs 1 || true
 
 echo "=== APK installieren ==="
 adb install -r -t "${APK}"
@@ -77,13 +88,28 @@ if grep -n -E "E ReactNativeJS|Unable to load script|Fatal signal" "${OUT}/smoke
   head -n 5 "${OUT}/smoke-errors.txt"
   exit 1
 fi
-echo "Kein Absturz, kein React-/Bundle-Fehler."
+if grep -n "ANR in ${PACKAGE}" "${OUT}/smoke-logcat.txt" > "${OUT}/smoke-errors.txt"; then
+  echo "FEHLER: ANR unserer App (siehe smoke-errors.txt):"
+  head -n 5 "${OUT}/smoke-errors.txt"
+  exit 1
+fi
+echo "Kein Absturz, keine ANR, kein React-/Bundle-Fehler."
 
-echo "=== Vordergrund-Fenster pruefen ==="
-FOCUS="$(adb shell dumpsys window 2>/dev/null | grep -E "mCurrentFocus" || true)"
+echo "=== Vordergrund-Fenster pruefen (bis 30 s warten) ==="
+FOCUS=""
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+  FOCUS="$(adb shell dumpsys window 2>/dev/null | grep -E "mCurrentFocus" || true)"
+  if echo "${FOCUS}" | grep -q "${PACKAGE}"; then
+    break
+  fi
+  sleep 2
+done
 echo "${FOCUS}"
 if ! echo "${FOCUS}" | grep -q "${PACKAGE}"; then
-  echo "FEHLER: ${PACKAGE} ist nicht im Vordergrund (mCurrentFocus)"
+  echo "FEHLER: ${PACKAGE} ist nicht im Vordergrund (mCurrentFocus). Sichtbar ist:"
+  adb shell uiautomator dump /sdcard/pozume-smoke-ui.xml >/dev/null 2>&1 || true
+  adb pull /sdcard/pozume-smoke-ui.xml "${OUT}/smoke-ui.xml" >/dev/null 2>&1 || true
+  grep -o -E 'text="[^"]{2,80}"' "${OUT}/smoke-ui.xml" 2>/dev/null | grep -v 'text=""' | head -n 8 || true
   exit 1
 fi
 
