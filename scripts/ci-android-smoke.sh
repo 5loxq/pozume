@@ -61,12 +61,23 @@ adb exec-out screencap -p > "${OUT}/smoke-home.png"
 adb logcat -d > "${OUT}/smoke-logcat.txt"
 ls -la "${OUT}"/smoke-*
 
-echo "=== logcat nach FATAL / ReactNativeJS pruefen ==="
-if grep -n -E "FATAL EXCEPTION|Fatal signal|E ReactNativeJS|Unable to load script" "${OUT}/smoke-logcat.txt"; then
-  echo "FEHLER: Absturz in logcat (siehe Zeilen oben)"
+echo "=== logcat pruefen (nur Prozesse unserer App) ==="
+# Abstuerze: Crash-Buffer, gefiltert auf unsere Prozesse (erfasst auch fruehere Instanzen nach
+# einem Neustart). Fremde Systemabstuerze des Emulators sollen den Test nicht faerben.
+adb logcat -d -b crash > "${OUT}/smoke-crash.txt" 2>/dev/null || true
+if grep -q "Process: ${PACKAGE}," "${OUT}/smoke-crash.txt"; then
+  echo "FEHLER: Absturz unserer App (siehe smoke-crash.txt):"
+  grep -n -m 5 "Process: ${PACKAGE}," "${OUT}/smoke-crash.txt"
   exit 1
 fi
-echo "Kein FATAL, kein ReactNativeJS-Fehler in logcat."
+# JS-/Bundle-Fehler: nur Zeilen des laufenden App-Prozesses (threadtime-Format: Spalte 3 = PID)
+awk -v pid="${PID}" '$3 == pid' "${OUT}/smoke-logcat.txt" > "${OUT}/smoke-logcat-app.txt"
+if grep -n -E "E ReactNativeJS|Unable to load script|Fatal signal" "${OUT}/smoke-logcat-app.txt" > "${OUT}/smoke-errors.txt"; then
+  echo "FEHLER: React-/Bundle-Fehler im App-Prozess (siehe smoke-logcat-app.txt):"
+  head -n 5 "${OUT}/smoke-errors.txt"
+  exit 1
+fi
+echo "Kein Absturz, kein React-/Bundle-Fehler."
 
 echo "=== Vordergrund-Fenster pruefen ==="
 FOCUS="$(adb shell dumpsys window 2>/dev/null | grep -E "mCurrentFocus" || true)"
