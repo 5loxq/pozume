@@ -41,6 +41,83 @@ Das Fundament für die Android-App (kein Release, keine Versionserhöhung):
   Docker, Android-/iOS-Testfälle), `scripts/mac-dev-check.sh` (nur lesend, prüft die
   macOS-Entwicklungsumgebung), `scripts/ci-android-smoke.sh`.
 
+### Android: Fixes aus dem Funktionstest gegen Poznote 7.9.0 (F01–F20)
+
+Voraussetzung für alle Punkte: Der Zielserver ist Poznote 7.9.0 (die App spricht
+die `/api/v1`-REST-Schnittstelle). Zwei Punkte sind Datenverlust und stehen zuerst:
+
+- **F13 — Zeichnungen gehen beim Speichern nicht mehr verloren.** `createNote` und
+  `updateNote` senden jetzt `content_format: 'markdown'`, sobald der Inhalt
+  gesetzt ist (Tasklisten mit JSON-Inhalt ausgenommen). Ohne diese Kennzeichnung
+  behandelte Poznote 7.9.0 das reine Excalidraw-Container-HTML als alte HTML-Notiz
+  und die HTML-Migration entfernte den Container: die Notiz war nach dem Speichern
+  leer (`PATCH /notes/{id}` → 200, Inhalt 0 Zeichen). Mit `content_format` bleibt
+  der Container erhalten (am 7.9.0-Server per API verifiziert).
+- **F15 — „Zitat" behält den Text.** `formatBlock('blockquote')` lässt den Text
+  direkt im `<blockquote>` stehen (ohne `<p>`); der Markdown-Serializer sammelte
+  nur `<p>`-Kinder und schrieb damit ein nacktes `>`. Jetzt werden Textknoten,
+  Zeilenumbrüche, mehrere Absätze, Überschriften und verschachtelte Elemente
+  serialisiert — jede Zeile mit `> `.
+
+Liste und Ordner:
+
+- **F01 — Suchfeld behält den Fokus.** Der Listenkopf war eine Inline-Funktion in
+  `ListHeaderComponent`; jedes eingegebene Zeichen erzeugte einen neuen
+  Komponententyp, React hängte den Kopf neu ein und das Feld verlor den Fokus.
+  Der Kopf ist jetzt die memoisierte Komponente `ListHeader`.
+- **F02 — Suchfeld füllt die Zeile** (`flex: 1`, Platz für das ✕).
+- **F03 — Gruß und Notizanzahl sichtbar.** Die acht Aktionsbuttons liegen in einer
+  eigenen, horizontal scrollbaren Zeile unter der Titelzeile statt in ihr.
+- **F05 — Löschen der Mehrfachauswahl klickbar.** ＋- und 🎨-Button werden in der
+  Mehrfachauswahl ausgeblendet (vorher lag ＋ über dem Papierkorb-Button; ein Tipp
+  legte eine leere Notiz an).
+- **F06 — Ordner-Langdruckmenü vollständig.** Alert mit sechs Schaltflächen zeigt
+  auf Android höchstens drei (Icon setzen, Löschen, Abbrechen fehlten). Menü und
+  Icon-Auswahl sind jetzt Bottom-Sheets (Modal) mit allen Einträgen bzw. einem
+  Icon-Raster.
+- **F18 — Kein stiller Cache bei Serverfehlern.** Die Liste fiel bei jedem Fehler
+  auf den Cache aller Notizen zurück (so sah die Archiv-Ansicht live aus, obwohl
+  der Server 404 meldete). Jetzt: nur bei Netzwerkfehlern (Status 0) der Cache —
+  gefiltert wie die Ansicht —, bei 404 des Archiv-Arbeitsraums ein Hinweis (der
+  Server legt „Archives" erst beim ersten Archivieren an). Außerdem wählt die App
+  den Haupt-Arbeitsbereich beim Start explizit (ältester Workspace nach
+  `created`) und schickt ihn bei `listNotes`/`createFolder` mit, statt den Server
+  den alphabetisch ersten wählen zu lassen (das wäre das Archiv, sobald es
+  existiert).
+- **F20 — Offline-Hinweis.** Ein Banner über der Liste, wenn keine Netzverbindung
+  besteht oder die Liste aus dem Cache kommt.
+
+Editor, Aufgaben, Vorschau:
+
+- **F10 — Kein falsches „Gerade geöffnet".** `getNoteLock` schickt die eigene
+  Editor-Sitzung als `X-Editor-Session-ID` (ein GET hat keinen Body); der Server
+  meldete sonst für das eigene Lock `holder_is_current_editor_session: false`.
+- **F16 — Liste und nummerierte Liste wirken.** Statt `execCommand('insert…List')`
+  (im Android-WebView wirkungslos) hängt `pzToggleList` den Block an der
+  Cursor-Position in `<ul>/<ol>` um — und wieder zurück in einen Absatz.
+- **F17 — Markdown-Aufgaben lassen sich umschalten.** `GET /tasks` liefert
+  `checklists` (Markdown-Aufgaben, `id` = Zeilennummer) getrennt von `notes`
+  (Server-Tasklisten). Die App mischte beide; ein Umschalten einer Markdown-Aufgabe
+  ging über `PATCH /notes/{id}/tasks/{zeile}` → 400. Jetzt: Markdown-Aufgaben
+  werden über den Notiztext umgeschaltet.
+- **F19 — „In Rich-Text umwandeln" entfernt.** `POST /notes/{id}/convert` existiert
+  seit Poznote 7.0 nicht mehr (404); die Schaltfläche war ein toter Button.
+
+Vorschau und Diagramme:
+
+- **F07 — Vorschau rendert Tabellen, Links, Bilder, Trennlinien und Aufgaben.** Der
+  Lightweight-Renderer `MarkdownView` kannte nur Überschriften, Zitate, Listen und Code;
+  alles andere stand als Rohtext. Neu: Weblinks `[Text](url)` sind klickbar (nur
+  http/https), `- [ ]`/`- [x]` erscheinen als ☐/☑, `---` als Linie, Tabellen als Raster
+  mit Kopfzeile und Bilder in eigener Zeile als Bild (Server-Bilder mit Anmeldung —
+  fremde Hosts bekommen nie die Zugangsdaten) oder als Platzhalter.
+- **F12 — Mermaid-Kreisdiagramm mit farbigen Segmenten.** Mermaids `base`-Theme färbt
+  die Segmente mit `pie1 = primaryColor`, `pie2 = secondaryColor`, `pie3 = tertiaryColor`
+  — und die App setzte alle drei auf dieselbe blasse Farbe (`primarySoft`). Jetzt
+  bekommt die Konfiguration einen eigenen zwölfstufigen Fächer aus der Primärfarbe
+  (Hue-Drehung um je 30°); im Renderer gemessen: drei Segmente in deutlich
+  verschiedenen Farben statt einer fast weißen Fläche.
+
 ## 2026-11-22 — Zweite Geraete-Runde: Zeichnen-Canvas exakt begrenzt (Pan/Mapping-Fix), Tooltip-Aktiv-Zustaende im Rich-Editor
 
 Geraetefeedback von Roman: Mermaid funktioniert; Rich-Editor ok, aber die
