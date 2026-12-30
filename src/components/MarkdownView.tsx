@@ -1,5 +1,5 @@
 import React from 'react';
-import { View, Text, StyleSheet } from 'react-native';
+import { View, Text, StyleSheet, Image, Linking } from 'react-native';
 import { usePalette, spacing, typeFor,
   Palette,
 } from '../theme';
@@ -43,7 +43,17 @@ export default function MarkdownView({
   content,
   onOpenNoteId,
   onOpenNoteTitle,
-}: { content: string; onOpenNoteId?: (id: number) => void; onOpenNoteTitle?: (title: string) => void }) {
+  imageSource,
+}: {
+  content: string;
+  onOpenNoteId?: (id: number) => void;
+  onOpenNoteTitle?: (title: string) => void;
+  /**
+   * F07: Bild-URL aus dem Markdown in eine Image-Source umsetzen (relative Server-URLs
+   * absolut machen, Auth-Header nur für den eigenen Server). Ohne Prop: Platzhalter.
+   */
+  imageSource?: (url: string) => { uri: string; headers?: Record<string, string> } | null;
+}) {
   const colors = usePalette();
   const type = typeFor(colors);
   const styles = getStyles(colors, type);
@@ -51,10 +61,10 @@ export default function MarkdownView({
   const out: React.ReactNode[] = [];
 
   const renderInline = (text: string, keyBase: string, style: object = {}) => {
-    // **fett**, _kursiv_, `code`, [[Notizlink]] und pozume://note/ID in Segmente zerlegen.
+    // **fett**, _kursiv_, `code`, [[Notizlink]], pozume://note/ID, [Link](url) in Segmente zerlegen.
     // Kursiv nur mit Wortgrenzen (snake_case-Variablen wie some_var_name dürfen
     // nicht kursiv werden) — daher Nachbarcharaktere prüfen, nicht nur matchen.
-    const re = /(\*\*[^*]+\*\*)|(`[^`]+`)|(\[\[[^\]\n]+\]\])|(pozume:\/\/note\/\d+)|(_[^_\n]+_)/g;
+    const re = /(\*\*[^*]+\*\*)|(`[^`]+`)|(\[\[[^\]\n]+\]\])|(pozume:\/\/note\/\d+)|(\[([^\]\n]+)\]\(([^)\s]+)\))|(_[^_\n]+_)/g;
     const out: React.ReactNode[] = [];
     let last = 0;
     let i = 0;
@@ -97,6 +107,19 @@ export default function MarkdownView({
         } else {
           out.push(<Text key={key} style={style}>{token}</Text>);
         }
+      } else if (m[5]) {
+        // F07: Weblink [Text](url) — klickbar statt Rohtext; nur http(s)
+        const label = m[6] ?? token;
+        const url = m[7] ?? '';
+        out.push(
+          <Text
+            key={key}
+            style={[style, styles.noteLink]}
+            onPress={/^https?:\/\//i.test(url) ? () => { Linking.openURL(url).catch(() => {}); } : undefined}
+          >
+            {label}
+          </Text>,
+        );
       } else {
         // Kursiv: Nachbarn dürfen keine Buchstaben/Ziffern sein (snake_case)
         const prev = m.index > 0 ? text[m.index - 1] : '';
@@ -164,6 +187,57 @@ export default function MarkdownView({
           <Text style={styles.quoteText}>{renderInline(trimmed.slice(2), k)}</Text>
         </View>,
       );
+    } else if (/^(-{3,}|\*{3,}|_{3,})\s*$/.test(trimmed)) {
+      // F07: Trennlinie
+      out.push(<View key={k} style={styles.hr} />);
+    } else if (/^[-*] \[( |x|X)\] /.test(trimmed)) {
+      // F07: Aufgabe - [ ] / - [x] — als Checkbox statt "- [ ] Text"
+      const done = /^\*?[-*] \[[xX]\]/.test(trimmed);
+      out.push(
+        <View key={k} style={styles.li}>
+          <Text style={styles.taskBox}>{done ? '☑' : '☐'}</Text>
+          <Text style={[styles.liText, done && styles.taskDone]}>{renderInline(trimmed.replace(/^[-*] \[( |x|X)\] /, ''), k)}</Text>
+        </View>,
+      );
+    } else if (/^!\[[^\]]*\]\([^)]+\)\s*$/.test(trimmed)) {
+      // F07: Bild in eigener Zeile — gerendert (mit Auth für den eigenen Server) oder Platzhalter
+      const mm = trimmed.match(/^!\[([^\]]*)\]\(([^)\s]+)\)/);
+      const alt = mm?.[1] ?? '';
+      const url = mm?.[2] ?? '';
+      const src = imageSource ? imageSource(url) : null;
+      if (src && /^https?:\/\//i.test(src.uri)) {
+        out.push(<Image key={k} source={src} style={styles.image} resizeMode="contain" accessibilityLabel={alt || 'Bild'} />);
+      } else {
+        out.push(
+          <Text key={k} style={styles.imagePlaceholder} onPress={/^https?:\/\//i.test(url) ? () => { Linking.openURL(url).catch(() => {}); } : undefined}>
+            🖼 {alt || url}
+          </Text>,
+        );
+      }
+    } else if (trimmed.includes('|') && i + 1 < lines.length && /^\s*\|?\s*:?-{3,}/.test(lines[i + 1])) {
+      // F07: Tabelle — Kopfzeile, Trennzeile, Datenzeilen als Raster statt Rohtext
+      const cells = (s: string) => s.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
+      const head = cells(trimmed);
+      const rows: string[][] = [];
+      let j = i + 2;
+      while (j < lines.length && lines[j].includes('|') && lines[j].trim() !== '') {
+        rows.push(cells(lines[j]));
+        j++;
+      }
+      out.push(
+        <View key={k} style={styles.table}>
+          <View key={`${k}-h`} style={styles.tableRow}>
+            {head.map((c, ci) => <Text key={`${k}-h${ci}`} style={[styles.tableCell, styles.tableHead]}>{renderInline(c, `${k}-h${ci}`)}</Text>)}
+          </View>
+          {rows.map((r, ri) => (
+            <View key={`${k}-r${ri}`} style={[styles.tableRow, ri % 2 === 1 && styles.tableRowAlt]}>
+              {head.map((_, ci) => <Text key={`${k}-r${ri}c${ci}`} style={styles.tableCell}>{renderInline(r[ci] ?? '', `${k}-r${ri}c${ci}`)}</Text>)}
+            </View>
+          ))}
+        </View>,
+      );
+      i = j;
+      continue;
     } else if (/^[-*] /.test(trimmed)) {
       out.push(
         <View key={k} style={styles.li}>
@@ -202,6 +276,17 @@ const getStyles = (colors: Palette, type: ReturnType<typeof typeFor>) => StyleSh
   liText: { ...type.body, flex: 1, lineHeight: 24 },
   quote: { borderLeftWidth: 3, borderLeftColor: colors.primary, paddingLeft: spacing.md, marginVertical: spacing.sm },
   quoteText: { ...type.body, color: colors.textMuted, fontStyle: 'italic' },
+  // F07: Trennlinie, Aufgaben, Bilder, Tabellen
+  hr: { height: 1, backgroundColor: colors.border, marginVertical: spacing.md },
+  taskBox: { width: 22, color: colors.primary, fontSize: 15 },
+  taskDone: { ...type.body, color: colors.textFaint, textDecorationLine: 'line-through' },
+  image: { width: '100%', height: 180, borderRadius: 10, marginVertical: spacing.sm, backgroundColor: colors.bg },
+  imagePlaceholder: { ...type.body, color: colors.primary, marginVertical: spacing.xs },
+  table: { borderWidth: 1, borderColor: colors.border, borderRadius: 8, marginVertical: spacing.sm, overflow: 'hidden' },
+  tableRow: { flexDirection: 'row' },
+  tableRowAlt: { backgroundColor: colors.bg },
+  tableCell: { ...type.body, fontSize: 14, flex: 1, paddingHorizontal: spacing.sm, paddingVertical: spacing.xs, borderRightWidth: 1, borderTopWidth: 1, borderColor: colors.border },
+  tableHead: { fontWeight: '700', backgroundColor: colors.primarySoft },
   gap: { height: spacing.sm },
   codeBlock: {
     backgroundColor: colors.bg, borderRadius: 10, borderWidth: 1, borderColor: colors.border,

@@ -1645,6 +1645,14 @@ export default function NoteEditorScreen({ client, note, drawing, prefill, initi
               content={content}
               onOpenNoteId={openNoteById}
               onOpenNoteTitle={openNoteByTitle}
+              imageSource={(url) => {
+                // F07: Server-Bilder mit Anmeldung laden; fremde Hosts bekommen nie die Zugangsdaten
+                const base = client.cfg.baseUrl.replace(/\/$/, '');
+                const abs = url.startsWith('/') ? base + url : url;
+                if (!/^https?:\/\//i.test(abs)) return null;
+                const own = abs === base || abs.startsWith(base + '/');
+                return own ? { uri: abs, headers: client.authHeaders() } : { uri: abs };
+              }}
             />
           </View>
         ) : markdownish ? (
