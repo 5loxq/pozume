@@ -111,6 +111,9 @@ function AppInner() {
         const stored = await loadServer();
         if (stored) {
           const c = new PoznoteClient(stored);
+          // F18: Haupt-Arbeitsbereich kennen, bevor die erste Liste lädt (sonst nimmt
+          // der Server den alphabetisch ersten — das Archiv, sobald es existiert).
+          await c.resolvePrimaryWorkspace().catch(() => {});
           setClient(c);
           const lockOn = await getAppLock();
           lockEnabledRef.current = lockOn;
@@ -141,6 +144,9 @@ function AppInner() {
   // Nach erfolgreichem Login: Zugangsdaten persistieren (Keychain + App Group
   // für Widget/Share-Extension) und erste Notizliste laden
   const onConnected = useCallback((c: PoznoteClient) => {
+    // F18: Haupt-Arbeitsbereich vor der ersten Liste bestimmen (nicht blockierend —
+    // scheitert die Abfrage, bleibt das bisherige Verhalten ohne workspace-Parameter)
+    c.resolvePrimaryWorkspace().catch(() => {});
     setClient(c);
     saveServer(c.cfg).catch(() => {});
     saveServerConfig(c.cfg);
