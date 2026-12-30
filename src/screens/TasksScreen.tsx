@@ -54,7 +54,26 @@ export default function TasksScreen({ client, onOpenNote, onBack }: Props) {
           });
         }
       }
-      const list = (notesRes?.notes ?? []).filter((n) => n.type !== 'tasklist' && !serverNoteIds.has(n.id)).slice(0, 50);
+      // F17: `checklists` sind Markdown-Aufgaben aus gewöhnlichen Notizen — keine
+      // Server-Aufgaben. Deren `tasks[].id` ist die Zeilennummer der Notiz; ein Umschalten
+      // läuft über den Notiztext (siehe toggle), nicht über PATCH /notes/{id}/tasks/{n}.
+      // Bisher landeten sie mit serverTaskId=Zeilennummer im Toggle-Pfad → 400.
+      const checklists = taskRes?.checklists ?? [];
+      for (const c of checklists) {
+        serverNoteIds.add(c.id);
+        for (const task of c.tasks ?? []) {
+          all.push({
+            noteId: c.id, noteHeading: c.heading, text: task.text,
+            done: task.completed, lineIndex: task.id,
+            note: { id: c.id, heading: c.heading } as Note,
+          });
+        }
+      }
+      // Nur wenn der Server keine Checklists liefert (ältere Versionen): lokal aus
+      // den Notiztexten extrahieren.
+      const list = checklists.length > 0
+        ? []
+        : (notesRes?.notes ?? []).filter((n) => n.type !== 'tasklist' && !serverNoteIds.has(n.id)).slice(0, 50);
       const details = await Promise.all(list.map((n) => client.getNote(n.id).catch(() => null)));
       list.forEach((n, i) => {
         const content = details[i]?.note?.content ?? n.content ?? '';
