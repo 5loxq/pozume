@@ -429,7 +429,10 @@ export default function NoteEditorScreen({ client, note, drawing, prefill, initi
     if (note?.id == null) return;
     let cancelled = false;
     const check = () => {
-      client.getNoteLock(note.id!)
+      // F10: Die eigene Editor-Sitzung mitnennen (X-Editor-Session-ID), sonst meldet
+      // der Server für das eigene Lock holder_is_current_editor_session=false und
+      // die App zeigt "Gerade geöffnet" obwohl diese Sitzung den Lock selbst hält.
+      client.getNoteLock(note.id!, editorSessionId)
         .then((r) => {
           if (cancelled) return;
           setForeignLock(r.lock && !r.lock.holder_is_current_editor_session ? r.lock : null);
@@ -439,7 +442,7 @@ export default function NoteEditorScreen({ client, note, drawing, prefill, initi
     check();
     const iv = setInterval(check, 30000);
     return () => { cancelled = true; clearInterval(iv); };
-  }, [note?.id, client]);
+  }, [note?.id, client, editorSessionId]);
 
   // Heartbeat halten + Lock beim Verlassen des Editors freigeben
   useEffect(() => {
@@ -1238,36 +1241,11 @@ export default function NoteEditorScreen({ client, note, drawing, prefill, initi
     }
   };
 
-  // --- Markdown ↔ Rich-Text konvertieren ---
-  const convertType = () => {
-    if (noteId == null) return;
-    const target = noteType === 'markdown' ? 'html' : 'markdown';
-    Alert.alert(t('convert.confirmTitle'), t('convert.confirmText'), [
-      { text: t('common.cancel'), style: 'cancel' },
-      {
-        text: t('common.save'),
-        onPress: async () => {
-          // Ausstehenden Autosave stoppen — sonst überschreibt er das konvertierte
-          // Ergebnis mit dem alten Inhalt (Race zwischen Timer und Server-Antwort)
-          if (saveTimer.current) { clearTimeout(saveTimer.current); saveTimer.current = null; }
-          try {
-            await client.convertNote(noteId, target);
-            // Inhalt in neuem Format nachladen
-            const res = await client.getNote(noteId);
-            setContent(res.note.content ?? '');
-            setHeading(res.note.heading ?? '');
-            setTags(res.note.tags ?? '');
-            setNoteType(res.note.type);
-            setSaveState('saved');
-            Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-            Alert.alert('🪶', t('convert.done'));
-          } catch (e: any) {
-            Alert.alert(t('common.error'), e?.message ?? String(e));
-          }
-        },
-      },
-    ]);
-  };
+  // --- Rich-Text-Umwandlung (F19) ---
+  // Poznote 7.0 hat die Rich-Text-Notizen und damit POST /notes/{id}/convert entfernt
+  // (Release 7.0.0: "The /convert and /convert-markdown endpoints are removed"); auf
+  // dem 7.9.0-Server antwortet der Aufruf mit 404. Die Schaltfläche "In Rich-Text
+  // umwandeln" ist deshalb weg — jede Textnotiz ist seit 7.0 Markdown.
 
   const moveToFolder = async (targetId: number | null, folderName?: string) => {
     setShowPicker(false);
@@ -1456,12 +1434,7 @@ export default function NoteEditorScreen({ client, note, drawing, prefill, initi
               <Text style={styles.actionChipText}>{t('editor.insertLink')}</Text>
             </TouchableOpacity>
           ) : null}
-          {!isExcalidraw ? (
-            <TouchableOpacity style={styles.actionChip} onPress={convertType}>
-              <Text style={styles.actionChipIcon}>⇄</Text>
-              <Text style={styles.actionChipText}>{noteType === 'markdown' ? t('convert.toHtml') : t('convert.toMarkdown')}</Text>
-            </TouchableOpacity>
-          ) : null}
+          {/* F19: "In Rich-Text umwandeln" entfällt — der Server-Endpunkt existiert seit Poznote 7.0 nicht mehr. */}
           <TouchableOpacity style={[styles.actionChip, styles.actionChipDanger]} onPress={archive}>
             <Text style={styles.actionChipIcon}>📦</Text>
             <Text style={[styles.actionChipText, styles.actionChipTextDanger]}>{t('editor.archive')}</Text>
@@ -1672,6 +1645,14 @@ export default function NoteEditorScreen({ client, note, drawing, prefill, initi
               content={content}
               onOpenNoteId={openNoteById}
               onOpenNoteTitle={openNoteByTitle}
+              imageSource={(url) => {
+                // F07: Server-Bilder mit Anmeldung laden; fremde Hosts bekommen nie die Zugangsdaten
+                const base = client.cfg.baseUrl.replace(/\/$/, '');
+                const abs = url.startsWith('/') ? base + url : url;
+                if (!/^https?:\/\//i.test(abs)) return null;
+                const own = abs === base || abs.startsWith(base + '/');
+                return own ? { uri: abs, headers: client.authHeaders() } : { uri: abs };
+              }}
             />
           </View>
         ) : markdownish ? (

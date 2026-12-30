@@ -157,6 +157,32 @@ function base64Encode(s: string): string {
 export class PoznoteClient {
   constructor(public cfg: PoznoteConfig) {}
 
+  /**
+   * Arbeitsbereich, den die App als Hauptliste zeigt (F18).
+   *
+   * Poznote 7.x wählt ohne `workspace`-Parameter den alphabetisch ersten
+   * Arbeitsbereich (FoldersController: "Get the first workspace name if none
+   * provided", ORDER BY name) — und legt auch neue Notizen und Ordner dort ab.
+   * Der Server erstellt den Arbeitsbereich "Archives" beim ersten Archivieren
+   * (docs/API-REST.md: "Archive Note … The workspace is created on first use"),
+   * danach wäre "Archives" dieser erste Arbeitsbereich: Die Hauptliste der App
+   * zeigte das Archiv und neue Notizen landeten dort. Die App nennt deshalb
+   * immer den ältesten Arbeitsbereich (den bei der Installation angelegten).
+   * `null`, bis `resolvePrimaryWorkspace()` geantwortet hat — dann wie bisher ohne Angabe.
+   */
+  primaryWorkspace: string | null = null;
+
+  /** Ältesten Arbeitsbereich ermitteln und als Hauptliste setzen (siehe primaryWorkspace). */
+  async resolvePrimaryWorkspace(): Promise<string | null> {
+    const res = await this.listWorkspaces().catch(() => null);
+    const list = res?.workspaces ?? [];
+    if (list.length === 0) return null;
+    // Server-Datum "YYYY-MM-DD HH:MM:SS" ist als String sortierbar; fehlt es, steht der Eintrag hinten.
+    const oldest = [...list].sort((a, b) => (a.created ?? '9999') < (b.created ?? '9999') ? -1 : 1)[0];
+    this.primaryWorkspace = oldest?.name ?? null;
+    return this.primaryWorkspace;
+  }
+
   /** Auth-Header für rohe fetch-Aufrufe (Attachments etc.) */
   authHeaders(): Record<string, string> {
     return {
@@ -299,8 +325,11 @@ export class PoznoteClient {
   // --- Notes ---
   /** Notizen seitenweise laden (limit/offset); `total` = Gesamtzahl laut Server */
   async listNotes(params: { folder_id?: number; tags?: string; search?: string; workspace?: string; favorite?: boolean; limit?: number; offset?: number } = {}) {
+    // F18: Immer einen Arbeitsbereich nennen — ohne wählt der Server den alphabetisch
+    // ersten (das Archiv, sobald es existiert). Explizite Angaben (Archiv-Ansicht) gewinnen.
+    const ws = params.workspace ?? this.primaryWorkspace ?? undefined;
     const qs = new URLSearchParams(
-      Object.entries(params).filter(([, v]) => v != null && v !== '').map(([k, v]) => [k, String(v)]),
+      Object.entries({ ...params, workspace: ws }).filter(([, v]) => v != null && v !== '').map(([k, v]) => [k, String(v)]),
     ).toString();
     const res = await this.req<{ notes: Note[]; total?: number }>(`/notes${qs ? `?${qs}` : ''}`);
     return { notes: (res.notes ?? []).map(normalizeNote), total: res.total };
@@ -311,8 +340,26 @@ export class PoznoteClient {
     return { note: normalizeNote(res.note) };
   }
 
+  /**
+   * Notiz anlegen.
+   *
+   * F13 (Datenverlust): Die App schreibt jede Textnotiz als Markdown. Zeichnungen
+   * und Excalidraw-Skizzen liegen dabei als HTML-Container (`<div class="excalidraw-container">…`)
+   * im Markdown. Poznote 7.x behandelt Inhalt ohne `content_format` als mögliche
+   * HTML-Notiz eines alten Clients und konvertiert sie — der Container wird dabei
+   * zerstört und die Zeichnung ist leer (verifiziert am Live-Server 7.9.0:
+   * POST ohne content_format → content_len 0, mit `content_format: 'markdown'` → erhalten).
+   * `content_format: 'markdown'` sagt dem Server, dass der Text bereits Markdown ist
+   * (docs/API-REST.md: "unless `content_format` is `markdown`"). Tasklisten (JSON) sagen nichts.
+   */
   createNote(input: { heading: string; content: string; type?: string; folder_id?: number; tags?: string; workspace?: string }) {
-    return this.req<{ note: Note }>('/notes', { method: 'POST', body: JSON.stringify(input) });
+    const body = {
+      ...input,
+      // Ohne Ordner entscheidet `workspace`, sonst erbt der Server ihn vom Ordner.
+      ...(input.folder_id == null && input.workspace == null && this.primaryWorkspace ? { workspace: this.primaryWorkspace } : {}),
+      ...(input.type !== 'tasklist' ? { content_format: 'markdown' } : {}),
+    };
+    return this.req<{ note: Note }>('/notes', { method: 'POST', body: JSON.stringify(body) });
   }
 
   /**
@@ -321,7 +368,10 @@ export class PoznoteClient {
    * (code "version_conflict") und dem aktuellen Stand in `data.current`.
    */
   updateNote(id: number, patch: Partial<Pick<Note, 'heading' | 'content' | 'tags' | 'folder_id' | 'favorite'>> & { if_version?: string }) {
-    return this.req<{ success: boolean; note?: { version?: string } }>(`/notes/${id}`, { method: 'PATCH', body: JSON.stringify(patch) });
+    // F13: Sobald Text mitgeschickt wird, als Markdown deklarieren (siehe createNote) —
+    // ein PATCH ohne `content_format` leert eine Zeichnung auf Poznote 7.9.0.
+    const body = patch.content != null ? { content_format: 'markdown', ...patch } : patch;
+    return this.req<{ success: boolean; note?: { version?: string } }>(`/notes/${id}`, { method: 'PATCH', body: JSON.stringify(body) });
   }
 
   deleteNote(id: number) {
@@ -364,11 +414,6 @@ export class PoznoteClient {
   /** Karten-Farbe der Notiz (Palette-ID oder Hex, leerer String entfernt sie) */
   setNoteColor(id: number, color: string) {
     return this.req<{ success: boolean; color: string | null; color_hex: string | null }>(`/notes/${id}/color`, { method: 'PUT', body: JSON.stringify({ color }) });
-  }
-
-  /** Zwischen Markdown und HTML (Rich-Text) konvertieren */
-  convertNote(id: number, target: 'markdown' | 'html') {
-    return this.req<{ success: boolean; type: string }>(`/notes/${id}/convert`, { method: 'POST', body: JSON.stringify({ target }) });
   }
 
   /** Vorlagen (Notizen in einem "Templates"-Ordner/-Workspace) */
@@ -475,16 +520,29 @@ export class PoznoteClient {
     return this.req<{ success: boolean }>(`/notes/${id}/share`, { method: 'DELETE' });
   }
 
-  // --- Tasks (serverseitige Tasklisten) ---
+  // --- Tasks (serverseitige Tasklisten + Markdown-Aufgaben) ---
+  /**
+   * GET /tasks liefert zwei verschiedene Dinge (Poznote 7.9.0):
+   *  - `notes`: Tasklisten-Notizen (type "tasklist"), ihre Aufgaben haben Server-IDs
+   *    und werden über PATCH /notes/{id}/tasks/{taskId} umgeschaltet.
+   *  - `checklists`: Markdown-Aufgaben (`- [ ] …`) aus gewöhnlichen Notizen. `id` ist
+   *    dabei die Notiz-ID, `tasks[].id` die Zeilennummer des Eintrags — keine Task-ID.
+   * F17: Beides unter `notes` zu mischen führte dazu, dass Markdown-Aufgaben wie
+   *    Server-Aufgaben behandelt und mit PATCH /notes/{id}/tasks/{zeile} umgeschaltet
+   *    wurden → 400. Seitdem getrennt.
+   */
   async listTasks(workspace?: string) {
     const qs = workspace ? `?workspace=${encodeURIComponent(workspace)}` : '';
-    // Server liefert Tasklisten teils unter `checklists`, teils unter `notes` — beides zusammenführen
     const res = await this.req<{ notes?: unknown[]; checklists?: unknown[] }>(`/tasks${qs}`);
-    const list = [...(res.notes ?? []), ...(res.checklists ?? [])] as Array<{
+    const list = (res.notes ?? []) as Array<{
       id: number; heading: string; folder?: string;
       tasks: Array<{ id: number; text: string; completed: boolean; priority?: string | null; dueAt?: string | null }>;
     }>;
-    return { notes: list };
+    const checklists = (res.checklists ?? []) as Array<{
+      id: number; heading: string; folder?: string;
+      tasks: Array<{ id: number; text: string; completed: boolean }>;
+    }>;
+    return { notes: list, checklists };
   }
 
   /** Aufgabe an eine Tasklisten-Notiz anhängen */
@@ -501,8 +559,9 @@ export class PoznoteClient {
   }
 
   // --- Workspaces ---
+  /** `created` = "YYYY-MM-DD HH:MM:SS" (UTC) — bestimmt den ältesten Arbeitsbereich, siehe primaryWorkspace */
   listWorkspaces() {
-    return this.req<{ workspaces: Array<{ name: string; color?: string | null }> }>('/workspaces');
+    return this.req<{ workspaces: Array<{ name: string; color?: string | null; created?: string }> }>('/workspaces');
   }
 
   // --- Tags ---
@@ -550,7 +609,9 @@ export class PoznoteClient {
   }
 
   createFolder(name: string, workspace?: string) {
-    return this.req<{ id?: number; folder_id?: number; folder?: { id: number; name: string } }>('/folders', { method: 'POST', body: JSON.stringify({ name, ...(workspace ? { workspace } : {}) }) });
+    // F18: Ohne Arbeitsbereich legt der Server den Ordner im alphabetisch ersten ab (siehe primaryWorkspace).
+    const ws = workspace ?? this.primaryWorkspace ?? undefined;
+    return this.req<{ id?: number; folder_id?: number; folder?: { id: number; name: string } }>('/folders', { method: 'POST', body: JSON.stringify({ name, ...(ws ? { workspace: ws } : {}) }) });
   }
 
   /** Ordner samt Unterordnern löschen (Server legt ein Restore-Snapshot an) */
@@ -604,8 +665,18 @@ export class PoznoteClient {
   }
 
   // --- Edit-Locks (wer hat die Notiz gerade offen?) ---
-  getNoteLock(id: number) {
-    return this.req<{ lock: NoteLockInfo | null }>(`/notes/${id}/lock`);
+  /**
+   * Lock-Status. F10: Der Server kennt die eigene Editor-Sitzung nur, wenn sie wie bei
+   * den anderen Lock-Aufrufen mitgeschickt wird — als JSON-Body, Formularfeld oder
+   * Header `X-Editor-Session-ID` (docs/API-REST.md, "Note Locks"). Ein GET hat keinen
+   * Body, deshalb der Header; ohne ihn meldet der Server für das eigene Lock
+   * `holder_is_current_editor_session: false` (verifiziert am Live-Server 7.9.0) und
+   * die App zeigte fälschlich "Gerade geöffnet".
+   */
+  getNoteLock(id: number, editorSessionId?: string) {
+    const headers: Record<string, string> = {};
+    if (editorSessionId) headers['X-Editor-Session-ID'] = editorSessionId;
+    return this.req<{ lock: NoteLockInfo | null }>(`/notes/${id}/lock`, { headers });
   }
 
   /** Edit-Lock für diese Editor-Session nehmen; 423 = jemand anderes hält ihn */

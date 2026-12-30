@@ -21,6 +21,30 @@ import { ensureRenderer } from './mermaidRuntime';
 
 interface Rendered { svg: string; height: number }
 
+/**
+ * F12: Zwölf Kreis-Segmentfarben (pie1…pie12) aus der Primärfarbe der App.
+ * Deren Farbton wird in 30°-Schritten gedreht (wie Mermaids eigener Fächer), mit
+ * mindestens 45 % Sättigung und 48 % Helligkeit, damit sich Nachbarn klar unterscheiden.
+ * Mermaid akzeptiert CSS-Farben (hsl()) in themeVariables und setzt sie als Füllung.
+ */
+export function piePalette(primary: string): string[] {
+  let hue = 222;
+  const m = /^#?([0-9a-f]{6})$/i.exec(primary.trim());
+  if (m) {
+    const n = parseInt(m[1], 16);
+    const r = ((n >> 16) & 255) / 255, g = ((n >> 8) & 255) / 255, b = (n & 255) / 255;
+    const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min;
+    if (d > 0) {
+      if (max === r) hue = ((g - b) / d + (g < b ? 6 : 0)) * 60;
+      else if (max === g) hue = ((b - r) / d + 2) * 60;
+      else hue = ((r - g) / d + 4) * 60;
+    }
+  }
+  const out: string[] = [];
+  for (let i = 0; i < 12; i++) out.push(`hsl(${Math.round((hue + i * 30) % 360)} 55% 48%)`);
+  return out;
+}
+
 /** SVG-Cache pro Diagramm+Theme — LRU, hält Notizen mit vielen Diagrammen flüssig (2.5) */
 const renderCache = new Map<string, Rendered>();
 const CACHE_MAX = 20;
@@ -81,27 +105,37 @@ function MermaidDiagramInner({ code, cacheKey, dark }: { code: string; cacheKey:
   const injectedRef = useRef(false);
 
   // Mermaid-Konfiguration aus der App-Palette (2.4): gleiche Farben wie der Rest der UI
-  const mermaidConfig = useMemo(() => ({
-    startOnLoad: false,
-    securityLevel: 'strict' as const,
-    theme: 'base' as const,
-    themeVariables: {
-      background: colors.surface,
-      primaryColor: colors.primarySoft,
-      primaryTextColor: colors.text,
-      primaryBorderColor: colors.primary,
-      secondaryColor: colors.primarySoft,
-      tertiaryColor: colors.primarySoft,
-      lineColor: dark ? '#7d8798' : '#5b6472',
-      textColor: colors.text,
-      mainBkg: colors.primarySoft,
-      nodeBorder: colors.primary,
-      clusterBkg: colors.primarySoft,
-      clusterBorder: colors.border,
-      edgeLabelBackground: colors.surface,
-      fontSize: '15px',
-    },
-  }), [colors, dark]);
+  const mermaidConfig = useMemo(() => {
+    // F12: Mermaids base-Theme färbt Kreisdiagramme mit pie1 = primaryColor,
+    // pie2 = secondaryColor, pie3 = tertiaryColor — und die App setzt alle drei auf
+    // dieselbe blassbe Farbe (primarySoft). Alle Segmente waren damit fast weiß.
+    // Deshalb ein eigener zwölfstufiger FarbFächer aus der Primärfarbe (Hue-Drehung).
+    const pie = piePalette(colors.primary);
+    const pieVars: Record<string, string> = {};
+    pie.forEach((c, idx) => { pieVars[`pie${idx + 1}`] = c; });
+    return {
+      startOnLoad: false,
+      securityLevel: 'strict' as const,
+      theme: 'base' as const,
+      themeVariables: {
+        background: colors.surface,
+        primaryColor: colors.primarySoft,
+        primaryTextColor: colors.text,
+        primaryBorderColor: colors.primary,
+        secondaryColor: colors.primarySoft,
+        tertiaryColor: colors.primarySoft,
+        lineColor: dark ? '#7d8798' : '#5b6472',
+        textColor: colors.text,
+        mainBkg: colors.primarySoft,
+        nodeBorder: colors.primary,
+        clusterBkg: colors.primarySoft,
+        clusterBorder: colors.border,
+        edgeLabelBackground: colors.surface,
+        fontSize: '15px',
+        ...pieVars,
+      },
+    };
+  }, [colors, dark]);
 
   // Renderer nur anfordern, wenn tatsächlich frisch gerendert werden muss
   useEffect(() => {

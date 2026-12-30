@@ -1,10 +1,11 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   View, Text, FlatList, TextInput, TouchableOpacity,
-  StyleSheet, RefreshControl, ActivityIndicator, Alert,
+  StyleSheet, RefreshControl, ActivityIndicator, Alert, ScrollView,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Modal, Share } from 'react-native';
+import NetInfo from '@react-native-community/netinfo';
 import * as Haptics from 'expo-haptics';
 import { usePalette, spacing, radius, typeFor, shadow, shadowSoft, greetingForHour,
   Palette,
@@ -56,6 +57,16 @@ export default function NotesListScreen({ client, onOpenNote, onCreateNote, onCr
   const offsetRef = useRef(0);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // F20: Netzstatus für den Offline-Hinweis; `fromCache` = Liste kommt aus dem lokalen Cache
+  const [netOnline, setNetOnline] = useState<boolean>(true);
+  const [fromCache, setFromCache] = useState(false);
+  // F18: Hinweis statt Fehler/Cache, z.B. wenn der Arbeitsbereich noch fehlt
+  const [notice, setNotice] = useState<string | null>(null);
+  useEffect(() => {
+    const sub = NetInfo.addEventListener((state) => setNetOnline(state.isConnected !== false));
+    NetInfo.fetch().then((state) => setNetOnline(state.isConnected !== false)).catch(() => {});
+    return () => sub();
+  }, []);
   const [search, setSearch] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [showFavorites, setShowFavorites] = useState(false);
@@ -144,6 +155,7 @@ export default function NotesListScreen({ client, onOpenNote, onCreateNote, onCr
     const seq = ++loadSeqRef.current;
     if (!opts.silent) setLoading(true);
     setError(null);
+    setNotice(null);
     // Offline gelöschte Notizen ausblenden, bis der Server die Löschung übernommen hat
     const hiddenDeletes = new Set(await pendingDeleteIds().catch(() => [] as number[]));
     try {
@@ -154,6 +166,7 @@ export default function NotesListScreen({ client, onOpenNote, onCreateNote, onCr
         limit: PAGE_SIZE, offset: 0,
       });
       if (seq !== loadSeqRef.current) return; // veraltete Antwort verwerfen
+      setFromCache(false);
       const rawCount = (res.notes ?? []).length;
       let list = res.notes ?? [];
       // Der Server ignoriert den tags-Parameter je nach Version — deshalb zusätzlich lokal filtern
@@ -171,13 +184,39 @@ export default function NotesListScreen({ client, onOpenNote, onCreateNote, onCr
       if (folderId == null && !tag && !workspace) cacheNotes(list).catch(() => {});
     } catch (e: any) {
       if (seq !== loadSeqRef.current) return; // veraltete Antwort verwerfen
-      // Offline: Cache zeigen statt harter Fehler
-      const cached = await readCachedNotes<Note[]>();
-      if (cached && cached.length > 0) {
-        setNotes(hiddenDeletes.size > 0 ? cached.filter((n) => !hiddenDeletes.has(n.id)) : cached);
-      } else {
-        setError(e?.message ?? String(e));
+      const status: number = e?.status ?? 0;
+      // F18: Ein Serverfehler (404 „Arbeitsbereich nicht gefunden“ bei der Archiv-
+      // Ansicht, 403, 500 …) darf nicht still auf den Cache der Gesamtliste fallen —
+      // die Liste sah dann live aus, zeigte aber alte oder fremde Notizen. Nur ein
+      // Netzwerkfehler (status 0) zeigt den Cache, und dann gefiltert wie die Ansicht.
+      if (workspace && status === 404) {
+        // Der Server legt "Archives" erst beim ersten Archivieren an (API-REST.md).
+        setNotes([]);
+        setFromCache(false);
+        setNotice(t('list.archiveEmpty'));
+        setHasMore(false);
+        offsetRef.current = 0;
+        return;
       }
+      if (status === 0 && !e?.aborted) {
+        const cached = await readCachedNotes<Note[]>();
+        let list = cached ?? [];
+        if (folderId != null) list = list.filter((n) => n.folder_id === folderId);
+        if (tag) {
+          const wanted = tag.toLowerCase();
+          list = list.filter((n) => (n.tags ?? '').split(',').map((s) => s.trim().toLowerCase()).includes(wanted));
+        }
+        if (hiddenDeletes.size > 0) list = list.filter((n) => !hiddenDeletes.has(n.id));
+        if (list.length > 0 || (folderId == null && !tag && !workspace)) {
+          setNotes(list);
+          setFromCache(true);
+          setHasMore(false);
+          offsetRef.current = list.length;
+          return;
+        }
+      }
+      setFromCache(false);
+      setError(e?.message ?? String(e));
     } finally {
       // Nur die jüngste Anfrage darf die Lade-States zurücksetzen
       if (seq === loadSeqRef.current) {
@@ -467,101 +506,43 @@ export default function NotesListScreen({ client, onOpenNote, onCreateNote, onCr
     return [...sorted.filter((n) => n.pinned), ...sorted.filter((n) => !n.pinned)];
   }, [notes, searchQuery, showFavorites, sortBy, locale, folderId, tag, workspace]);
 
-  const renderHeader = () => (
-    <View style={styles.header}>
-      <View style={styles.titleRow}>
-        {onBack ? (
-          <TouchableOpacity onPress={onBack} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
-            <Text style={styles.backBtn}>←</Text>
-          </TouchableOpacity>
-        ) : null}
-        <View style={styles.greetingFlex}>
-          <Text style={styles.greeting}>{title ?? greetingForHour(new Date().getHours(), locale)}</Text>
-          <Text style={styles.countText}>
-            {visible.length === 1 ? t('list.countNote') : t('list.countNotes', { n: visible.length })}
-          </Text>
-        </View>
-        <View style={styles.headerBtns}>
-          {onOpenFolders ? (
-            <TouchableOpacity style={styles.folderBtn} onPress={onOpenFolders}>
-              <Text style={styles.folderBtnText}>📁</Text>
-            </TouchableOpacity>
-          ) : null}
-          {onOpenTrash ? (
-            <TouchableOpacity style={styles.folderBtn} onPress={onOpenTrash}>
-              <Text style={styles.folderBtnText}>🗑</Text>
-            </TouchableOpacity>
-          ) : null}
-          {onOpenTasks ? (
-            <TouchableOpacity style={styles.folderBtn} onPress={onOpenTasks}>
-              <Text style={styles.folderBtnText}>☑️</Text>
-            </TouchableOpacity>
-          ) : null}
-          {onOpenTags ? (
-            <TouchableOpacity style={styles.folderBtn} onPress={onOpenTags}>
-              <Text style={styles.folderBtnText}>🏷</Text>
-            </TouchableOpacity>
-          ) : null}
-          {onOpenReminders ? (
-            <TouchableOpacity style={styles.folderBtn} onPress={onOpenReminders}>
-              <Text style={styles.folderBtnText}>🔔</Text>
-            </TouchableOpacity>
-          ) : null}
-          {onOpenGraph ? (
-            <TouchableOpacity style={styles.folderBtn} onPress={onOpenGraph}>
-              <Text style={styles.folderBtnText}>🕸</Text>
-            </TouchableOpacity>
-          ) : null}
-          {onOpenAi ? (
-            <TouchableOpacity style={styles.folderBtn} onPress={onOpenAi}>
-              <Text style={styles.folderBtnText}>✨</Text>
-            </TouchableOpacity>
-          ) : null}
-          {onOpenSettings ? (
-            <TouchableOpacity style={styles.folderBtn} onPress={onOpenSettings}>
-              <Text style={styles.folderBtnText}>⚙️</Text>
-            </TouchableOpacity>
-          ) : null}
-        </View>
-      </View>
-      <View style={styles.searchWrap}>
-        <TextInput
-          style={styles.searchInput}
-          placeholder={t('list.searchPlaceholder')}
-          placeholderTextColor={colors.textFaint}
-          value={search}
-          onChangeText={setSearch}
-          returnKeyType="search"
-        />
-        {search.length > 0 ? (
-          <TouchableOpacity style={styles.searchClear} onPress={() => setSearch('')} hitSlop={{ left: 8, top: 8, bottom: 8, right: 8 }}>
-            <Text style={styles.searchClearText}>✕</Text>
-          </TouchableOpacity>
-        ) : null}
-      </View>
-      <View style={styles.filterRow}>
-        <TouchableOpacity
-          style={[styles.chip, !showFavorites && styles.chipActive]}
-          onPress={() => { setShowFavorites(false); savePrefs({ showFavorites: false }); }}>
-          <Text style={[styles.chipText, !showFavorites && styles.chipTextActive]}>{t('list.allNotes')}</Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          style={[styles.chip, showFavorites && styles.chipActive]}
-          onPress={() => { setShowFavorites(true); savePrefs({ showFavorites: true }); }}>
-          <Text style={[styles.chipText, showFavorites && styles.chipTextActive]}>★ {t('list.favorites')}</Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          style={[styles.chip, sortBy === 'title' && styles.chipActive]}
-          onPress={() => setSortBy((v) => { const n = v === 'title' ? 'updated' : 'title'; savePrefs({ sortBy: n }); return n; })}>
-          <Text style={[styles.chipText, sortBy === 'title' && styles.chipTextActive]}>A–Z</Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          style={[styles.chip, sortBy === 'created' && styles.chipActive]}
-          onPress={() => setSortBy((v) => { const n = v === 'created' ? 'updated' : 'created'; savePrefs({ sortBy: n }); return n; })}>
-          <Text style={[styles.chipText, sortBy === 'created' && styles.chipTextActive]}>↑↓</Text>
-        </TouchableOpacity>
-      </View>
-    </View>
+  // F01: Der Listenkopf ist eine eigene, stabile Komponente (siehe ListHeader unten).
+  // Als Inline-Funktion in ListHeaderComponent erzeugte jedes Render — also auch jedes
+  // eingegebene Zeichen im Suchfeld — einen neuen Komponententyp; FlatList hängte den
+  // Kopf neu ein, das TextInput verlor den Fokus und die Tastatur schloss sich.
+  const headerActions = useMemo(() => {
+    const a: Array<{ key: string; emoji: string; onPress: () => void }> = [];
+    if (onOpenFolders) a.push({ key: 'folders', emoji: '📁', onPress: onOpenFolders });
+    if (onOpenTrash) a.push({ key: 'trash', emoji: '🗑', onPress: onOpenTrash });
+    if (onOpenTasks) a.push({ key: 'tasks', emoji: '☑️', onPress: onOpenTasks });
+    if (onOpenTags) a.push({ key: 'tags', emoji: '🏷', onPress: onOpenTags });
+    if (onOpenReminders) a.push({ key: 'reminders', emoji: '🔔', onPress: onOpenReminders });
+    if (onOpenGraph) a.push({ key: 'graph', emoji: '🕸', onPress: onOpenGraph });
+    if (onOpenAi) a.push({ key: 'ai', emoji: '✨', onPress: onOpenAi });
+    if (onOpenSettings) a.push({ key: 'settings', emoji: '⚙️', onPress: onOpenSettings });
+    return a;
+  }, [onOpenFolders, onOpenTrash, onOpenTasks, onOpenTags, onOpenReminders, onOpenGraph, onOpenAi, onOpenSettings]);
+
+  const header = (
+    <ListHeader
+      styles={styles}
+      title={title ?? greetingForHour(new Date().getHours(), locale)}
+      onBack={onBack}
+      count={visible.length}
+      search={search}
+      onSearchChange={setSearch}
+      searchPlaceholder={t('list.searchPlaceholder')}
+      placeholderTextColor={colors.textFaint}
+      showFavorites={showFavorites}
+      onShowAll={() => { setShowFavorites(false); savePrefs({ showFavorites: false }); }}
+      onShowFavorites={() => { setShowFavorites(true); savePrefs({ showFavorites: true }); }}
+      sortBy={sortBy}
+      onToggleSortTitle={() => setSortBy((v) => { const n = v === 'title' ? 'updated' : 'title'; savePrefs({ sortBy: n }); return n; })}
+      onToggleSortCreated={() => setSortBy((v) => { const n = v === 'created' ? 'updated' : 'created'; savePrefs({ sortBy: n }); return n; })}
+      actions={headerActions}
+      offline={!netOnline || fromCache}
+      notice={notice}
+    />
   );
 
   const renderBody = () => {
@@ -620,7 +601,7 @@ export default function NotesListScreen({ client, onOpenNote, onCreateNote, onCr
             selected={selection?.has(item.id) ?? false}
           />
         )}
-        ListHeaderComponent={renderHeader}
+        ListHeaderComponent={header}
         ListEmptyComponent={renderBody}
         ListFooterComponent={loadingMore ? (
           <Text style={styles.loadingMore}>{t('list.loadingMore')}</Text>
@@ -659,7 +640,10 @@ export default function NotesListScreen({ client, onOpenNote, onCreateNote, onCr
         onSelect={bulkMove}
         onClose={() => setShowMoveSheet(false)}
       />
-      {onCreateDrawing ? (
+      {/* F05: In der Mehrfachauswahl verbergen sich die Erstellen-Buttons — sonst lag der
+          ＋-Button über dem Löschen-Button der Auswahlleiste und ein Tipp auf "Löschen"
+          legte eine leere Notiz an. */}
+      {selection == null && onCreateDrawing ? (
         <TouchableOpacity style={[styles.fabDraw, shadow]} onPress={onCreateDrawing} activeOpacity={0.85}>
           <Text style={styles.fabDrawText}>🎨</Text>
         </TouchableOpacity>
@@ -683,12 +667,122 @@ export default function NotesListScreen({ client, onOpenNote, onCreateNote, onCr
           </View>
         </TouchableOpacity>
       </Modal>
-      <TouchableOpacity style={[styles.fab, shadow]} onPress={onCreateNote} activeOpacity={0.85}>
-        <Text style={styles.fabText}>＋</Text>
-      </TouchableOpacity>
+      {selection == null ? (
+        <TouchableOpacity style={[styles.fab, shadow]} onPress={onCreateNote} activeOpacity={0.85}>
+          <Text style={styles.fabText}>＋</Text>
+        </TouchableOpacity>
+      ) : null}
     </SafeAreaView>
   );
 }
+
+type HeaderAction = { key: string; emoji: string; onPress: () => void };
+
+type ListHeaderProps = {
+  styles: ReturnType<typeof getStyles>;
+  title: string;
+  onBack?: () => void;
+  count: number;
+  search: string;
+  onSearchChange: (s: string) => void;
+  searchPlaceholder: string;
+  placeholderTextColor: string;
+  showFavorites: boolean;
+  onShowAll: () => void;
+  onShowFavorites: () => void;
+  sortBy: 'updated' | 'created' | 'title';
+  onToggleSortTitle: () => void;
+  onToggleSortCreated: () => void;
+  actions: HeaderAction[];
+  /** F20: kein Netz oder Liste aus dem Cache → Offline-Hinweis */
+  offline: boolean;
+  /** F18: Hinweiszeile statt Fehlermeldung (z.B. Archiv noch nicht angelegt) */
+  notice: string | null;
+};
+
+/**
+ * Kopf der Notizliste. Bewusst eine eigene, memoisierte Komponente auf Modulebene (F01):
+ * FlatList muss sie als stabilen Komponententyp sehen, damit das Suchfeld beim Eingeben
+ * nicht neu eingehängt wird (Fokusverlust). Die Aktions-Buttons liegen in einer eigenen,
+ * horizontal scrollbaren Zeile (F03) — in der Titelzeile verdrängten acht 42dp-Buttons
+ * Gruß und Notizanzahl auf null Breite.
+ */
+const ListHeader = memo(function ListHeader(p: ListHeaderProps) {
+  const s = p.styles;
+  return (
+    <View style={s.header}>
+      {p.offline ? (
+        <View style={s.banner}>
+          <Text style={s.bannerText}>⚠️ {t('list.offlineBanner')}</Text>
+        </View>
+      ) : null}
+      {p.notice ? (
+        <View style={[s.banner, s.bannerNotice]}>
+          <Text style={s.bannerText}>{p.notice}</Text>
+        </View>
+      ) : null}
+      <View style={s.titleRow}>
+        {p.onBack ? (
+          <TouchableOpacity onPress={p.onBack} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
+            <Text style={s.backBtn}>←</Text>
+          </TouchableOpacity>
+        ) : null}
+        <View style={s.greetingFlex}>
+          <Text style={s.greeting}>{p.title}</Text>
+          <Text style={s.countText}>
+            {p.count === 1 ? t('list.countNote') : t('list.countNotes', { n: p.count })}
+          </Text>
+        </View>
+      </View>
+      {p.actions.length > 0 ? (
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.headerBtns}>
+          {p.actions.map((a) => (
+            <TouchableOpacity key={a.key} style={s.folderBtn} onPress={a.onPress} accessibilityLabel={a.key}>
+              <Text style={s.folderBtnText}>{a.emoji}</Text>
+            </TouchableOpacity>
+          ))}
+        </ScrollView>
+      ) : null}
+      <View style={s.searchWrap}>
+        <TextInput
+          style={s.searchInput}
+          placeholder={p.searchPlaceholder}
+          placeholderTextColor={p.placeholderTextColor}
+          value={p.search}
+          onChangeText={p.onSearchChange}
+          returnKeyType="search"
+        />
+        {p.search.length > 0 ? (
+          <TouchableOpacity style={s.searchClear} onPress={() => p.onSearchChange('')} hitSlop={{ left: 8, top: 8, bottom: 8, right: 8 }}>
+            <Text style={s.searchClearText}>✕</Text>
+          </TouchableOpacity>
+        ) : null}
+      </View>
+      <View style={s.filterRow}>
+        <TouchableOpacity
+          style={[s.chip, !p.showFavorites && s.chipActive]}
+          onPress={p.onShowAll}>
+          <Text style={[s.chipText, !p.showFavorites && s.chipTextActive]}>{t('list.allNotes')}</Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          style={[s.chip, p.showFavorites && s.chipActive]}
+          onPress={p.onShowFavorites}>
+          <Text style={[s.chipText, p.showFavorites && s.chipTextActive]}>★ {t('list.favorites')}</Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          style={[s.chip, p.sortBy === 'title' && s.chipActive]}
+          onPress={p.onToggleSortTitle}>
+          <Text style={[s.chipText, p.sortBy === 'title' && s.chipTextActive]}>A–Z</Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          style={[s.chip, p.sortBy === 'created' && s.chipActive]}
+          onPress={p.onToggleSortCreated}>
+          <Text style={[s.chipText, p.sortBy === 'created' && s.chipTextActive]}>↑↓</Text>
+        </TouchableOpacity>
+      </View>
+    </View>
+  );
+});
 
 const getStyles = (colors: Palette, type: ReturnType<typeof typeFor>) => StyleSheet.create({
   menuBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'flex-end' },
@@ -700,20 +794,30 @@ const getStyles = (colors: Palette, type: ReturnType<typeof typeFor>) => StyleSh
   safe: { flex: 1, backgroundColor: colors.bg },
   listContent: { padding: spacing.lg, paddingBottom: 100 },
   header: { marginBottom: spacing.lg },
-  titleRow: { flexDirection: 'row', alignItems: 'center', marginBottom: spacing.lg },
+  titleRow: { flexDirection: 'row', alignItems: 'center', marginBottom: spacing.md },
   greetingFlex: { flex: 1, marginBottom: 0 },
   backBtn: { fontSize: 28, color: colors.text, marginRight: spacing.md },
-  headerBtns: { flexDirection: 'row', gap: spacing.sm },
+  // F03: eigene Zeile unter dem Titel, horizontal scrollbar — alle Buttons erreichbar,
+  // ohne Gruß und Notizanzahl zu verdrängen.
+  headerBtns: { flexDirection: 'row', gap: spacing.sm, paddingBottom: spacing.md },
   folderBtn: { width: 42, height: 42, borderRadius: 21, backgroundColor: colors.surface, alignItems: 'center', justifyContent: 'center', ...shadow },
   folderBtnText: { fontSize: 19 },
+  banner: {
+    backgroundColor: colors.primarySoft, borderRadius: radius.md,
+    paddingHorizontal: spacing.md, paddingVertical: spacing.sm, marginBottom: spacing.md,
+  },
+  bannerNotice: { backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border },
+  bannerText: { ...type.muted, fontSize: 13 },
   greeting: { ...type.title, fontSize: 26 },
   countText: { ...type.faint(), marginTop: 2 },
   searchWrap: { marginBottom: spacing.md, flexDirection: 'row', alignItems: 'center' },
   searchClear: { position: 'absolute', right: spacing.md, width: 24, height: 24, borderRadius: 12, backgroundColor: colors.border, alignItems: 'center', justifyContent: 'center' },
   searchClearText: { color: colors.textMuted, fontSize: 13, fontWeight: '700', marginTop: -1 },
+  // F02: flex: 1 füllt die Zeile; ohne es maß das Feld nur so breit wie sein (leerer) Inhalt.
   searchInput: {
+    flex: 1,
     backgroundColor: colors.surface, borderRadius: radius.pill,
-    paddingHorizontal: spacing.lg, paddingVertical: spacing.md,
+    paddingHorizontal: spacing.lg, paddingRight: 44, paddingVertical: spacing.md,
     fontSize: 16, color: colors.text,
     ...shadow,
   },

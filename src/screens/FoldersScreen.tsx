@@ -1,6 +1,6 @@
 import React, {useCallback, useEffect, useRef, useState, useMemo} from 'react';
 import {
-  View, Text, FlatList, TouchableOpacity, StyleSheet, ActivityIndicator, TextInput, Alert, RefreshControl,
+  View, Text, FlatList, TouchableOpacity, StyleSheet, ActivityIndicator, TextInput, Alert, RefreshControl, Modal,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { usePalette, spacing, radius, typeFor, shadow,
@@ -76,6 +76,9 @@ export default function FoldersScreen({ client, onOpenFolder, onOpenKanban, onBa
   // Umbenennen (Prompt) und Verschieben (Picker)
   const [renameFolder, setRenameFolder] = useState<Folder | null>(null);
   const [moveFolder, setMoveFolder] = useState<Folder | null>(null);
+  // F06: Langdruckmenü und Icon-Auswahl als eigene Bottom-Sheets (siehe folderMenu)
+  const [menuFolder, setMenuFolder] = useState<Folder | null>(null);
+  const [iconFolder, setIconFolder] = useState<Folder | null>(null);
 
   const load = useCallback(async (opts: { silent?: boolean } = {}) => {
     if (!opts.silent) setLoading(true);
@@ -185,40 +188,22 @@ export default function FoldersScreen({ client, onOpenFolder, onOpenKanban, onBa
     }
   };
 
-  const folderMenu = (folder: Folder) => {
-    Alert.alert(folder.path || folder.name, '', [
-      { text: t('folders.rename'), onPress: () => setRenameFolder(folder) },
-      { text: t('folders.move'), onPress: () => setMoveFolder(folder) },
-      { text: t('folders.openKanban'), onPress: () => onOpenKanban(folder) },
-      { text: t('folders.setIcon'), onPress: () => pickIcon(folder) },
-      { text: t('common.delete'), style: 'destructive', onPress: () => confirmDeleteFolder(folder) },
-      { text: t('common.cancel'), style: 'cancel' },
-    ]);
-  };
+  /**
+   * F06: Langdruckmenü. Bisher war dies ein Alert mit sechs Buttons — React Native
+   * zeigt auf Android höchstens drei Schaltflächen in einem Alert, die restlichen
+   * (Icon setzen, Löschen, Abbrechen) fielen still weg. Deshalb ein eigenes
+   * Bottom-Sheet mit allen Einträgen; dasselbe gilt für die Icon-Auswahl.
+   */
+  const folderMenu = (folder: Folder) => setMenuFolder(folder);
 
-  const pickIcon = (folder: Folder) => {
-    Alert.alert(t('folders.setIcon'), folder.name, [
-      ...FOLDER_ICONS.map(([key, emoji]) => ({
-        text: emoji,
-        onPress: async () => {
-          try {
-            await client.setFolderIcon(folder.id, key);
-            load({ silent: true });
-          } catch (e: any) {
-            Alert.alert(t('common.error'), e?.message ?? String(e));
-          }
-        },
-      })),
-      { text: '📁 ' + t('folders.resetIcon'), onPress: async () => {
-        try {
-          await client.setFolderIcon(folder.id, '');
-          load({ silent: true });
-        } catch (e: any) {
-          Alert.alert(t('common.error'), e?.message ?? String(e));
-        }
-      } },
-      { text: t('common.cancel'), style: 'cancel' },
-    ]);
+  const setIcon = async (folder: Folder, key: string) => {
+    setIconFolder(null);
+    try {
+      await client.setFolderIcon(folder.id, key);
+      load({ silent: true });
+    } catch (e: any) {
+      Alert.alert(t('common.error'), e?.message ?? String(e));
+    }
   };
 
   const renderFolder = ({ item }: { item: Folder }) => (
@@ -299,6 +284,53 @@ export default function FoldersScreen({ client, onOpenFolder, onOpenKanban, onBa
         onSelect={doMove}
         onClose={() => setMoveFolder(null)}
       />
+      {/* F06: Langdruckmenü als Bottom-Sheet — alle Einträge erreichbar */}
+      <Modal visible={menuFolder != null} transparent animationType="fade" onRequestClose={() => setMenuFolder(null)}>
+        <TouchableOpacity style={styles.backdrop} activeOpacity={1} onPress={() => setMenuFolder(null)}>
+          <View style={[styles.sheet, shadow]}>
+            <Text style={styles.sheetTitle} numberOfLines={1}>{menuFolder?.path || menuFolder?.name}</Text>
+            <TouchableOpacity style={styles.sheetItem} onPress={() => { const f = menuFolder; setMenuFolder(null); if (f) setRenameFolder(f); }}>
+              <Text style={styles.sheetItemText}>✏️ {t('folders.rename')}</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.sheetItem} onPress={() => { const f = menuFolder; setMenuFolder(null); if (f) setMoveFolder(f); }}>
+              <Text style={styles.sheetItemText}>📁 {t('folders.move')}</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.sheetItem} onPress={() => { const f = menuFolder; setMenuFolder(null); if (f) onOpenKanban(f); }}>
+              <Text style={styles.sheetItemText}>🗂 {t('folders.openKanban')}</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.sheetItem} onPress={() => { const f = menuFolder; setMenuFolder(null); if (f) setIconFolder(f); }}>
+              <Text style={styles.sheetItemText}>🖼 {t('folders.setIcon')}</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.sheetItem} onPress={() => { const f = menuFolder; setMenuFolder(null); if (f) confirmDeleteFolder(f); }}>
+              <Text style={[styles.sheetItemText, { color: colors.danger }]}>🗑 {t('common.delete')}</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={[styles.sheetItem, styles.sheetItemLast]} onPress={() => setMenuFolder(null)}>
+              <Text style={styles.sheetItemText}>✕ {t('common.cancel')}</Text>
+            </TouchableOpacity>
+          </View>
+        </TouchableOpacity>
+      </Modal>
+      {/* F06: Icon-Auswahl als Raster im Bottom-Sheet (vorher ebenfalls ein Alert mit 12 Buttons) */}
+      <Modal visible={iconFolder != null} transparent animationType="fade" onRequestClose={() => setIconFolder(null)}>
+        <TouchableOpacity style={styles.backdrop} activeOpacity={1} onPress={() => setIconFolder(null)}>
+          <View style={[styles.sheet, shadow]}>
+            <Text style={styles.sheetTitle} numberOfLines={1}>{t('folders.setIcon')} · {iconFolder?.name}</Text>
+            <View style={styles.iconGrid}>
+              {FOLDER_ICONS.map(([key, emoji]) => (
+                <TouchableOpacity key={key} style={styles.iconCell} onPress={() => iconFolder && setIcon(iconFolder, key)}>
+                  <Text style={styles.iconCellText}>{emoji}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+            <TouchableOpacity style={styles.sheetItem} onPress={() => iconFolder && setIcon(iconFolder, '')}>
+              <Text style={styles.sheetItemText}>📁 {t('folders.resetIcon')}</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={[styles.sheetItem, styles.sheetItemLast]} onPress={() => setIconFolder(null)}>
+              <Text style={styles.sheetItemText}>✕ {t('common.cancel')}</Text>
+            </TouchableOpacity>
+          </View>
+        </TouchableOpacity>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -331,4 +363,14 @@ const getStyles = (colors: Palette, type: ReturnType<typeof typeFor>) => StyleSh
   center: { alignItems: 'center', paddingVertical: 60 },
   empty: { fontSize: 40, marginBottom: spacing.md },
   emptyText: { ...type.muted },
+  // F06: Bottom-Sheets für Langdruckmenü und Icon-Auswahl
+  backdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'flex-end' },
+  sheet: { backgroundColor: colors.surface, borderTopLeftRadius: radius.xl, borderTopRightRadius: radius.xl, paddingBottom: spacing.xxl },
+  sheetTitle: { ...type.h2, fontSize: 16, padding: spacing.lg, borderBottomWidth: 1, borderBottomColor: colors.border },
+  sheetItem: { paddingVertical: spacing.md, paddingHorizontal: spacing.xl, borderBottomWidth: 1, borderBottomColor: colors.border },
+  sheetItemLast: { borderBottomWidth: 0 },
+  sheetItemText: { ...type.body, fontSize: 16, color: colors.text },
+  iconGrid: { flexDirection: 'row', flexWrap: 'wrap', padding: spacing.md, borderBottomWidth: 1, borderBottomColor: colors.border },
+  iconCell: { width: 52, height: 52, borderRadius: radius.lg, alignItems: 'center', justifyContent: 'center', margin: spacing.xs, backgroundColor: colors.bg },
+  iconCellText: { fontSize: 24 },
 });
