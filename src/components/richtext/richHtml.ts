@@ -47,11 +47,13 @@ export function setMarkdownCall(md: string): string {
 
 /** Die komplette Editor-Seite (statisch — Farben kommen per __pzInit) */
 export function editorHtml(): string {
-  const csp = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:";
+  // form-action/base-uri: Verteidigung in die Tiefe - weder Formular-Versand noch <base>-Umleitung
+  // sind in dieser Seite vorgesehen (alle Inhalte inline, kein Netz).
+  const csp = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; form-action 'none'; base-uri 'none'";
   return '<!DOCTYPE html><html><head><meta charset="utf-8">'
     + '<meta name="viewport" content="width=device-width, initial-scale=1">'
     + '<meta http-equiv="Content-Security-Policy" content="' + csp + '">'
- + '<style>html,body{margin:0;padding:0;overflow:hidden;}'
+    + '<style>html,body{margin:0;padding:0;overflow:hidden;}'
  + '#ed{min-height:56px;outline:none;height:-webkit-fit-content;padding:2px}'
  + '#ed:empty:before{content:attr(data-ph);color:var(--ph);pointer-events:none}'
  + '#ed h1{font-size:1.45em;font-weight:800;margin:0.6em 0 0.3em}'
@@ -76,7 +78,11 @@ var pzSend = function (m) {
   try { window.ReactNativeWebView.postMessage(JSON.stringify(m)); } catch (e) {}
 };
 function pzEsc(s) {
-  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  // Sicherung fuer Text UND Attribut-Kontext (data-lang, data-wiki): auch Anfuehrungszeichen
+  // escapen, sonst liesse sich mit einem '" im Wikilink-/Code-Fences-Text ein Attribut
+  // einschleusen (z.B. onmouseover=...). Der Browser dekodiert &quot; beim Einlesen
+  // (nodeValue) - der Markdown-Rueckweg bleibt unveraendert.
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 /** Inline-Markdown → HTML (Eingabe bereits HTML-escaped) */
 function pzInline(s) {
