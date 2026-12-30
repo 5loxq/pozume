@@ -131,7 +131,8 @@ window.__pozumeRender = function (payload) {
  *  und CSP 'self' matcht bei file-Ursprüngen nicht; eine einzige
  *  selbstenthaltene Datei (renderer.html) umgeht beides. */
 export function diagramHtml(mermaidSource?: string | null): string {
-  const csp = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:";
+  // form-action/base-uri: Verteidigung in die Tiefe (kein Formular, keine relativen Ressourcen).
+  const csp = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; form-action 'none'; base-uri 'none'";
   let mermaidScripts = '';
   if (mermaidSource != null) {
     // „</script" im Quelltext würde das Inline-Tag vorzeitig schließen —

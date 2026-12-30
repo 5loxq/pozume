@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as SecureStore from 'expo-secure-store';
 import * as Notifications from 'expo-notifications';
+import * as FileSystem from 'expo-file-system';
 import { clearDataKey } from './secureStorage';
 import { clearOfflineAttachments } from './attachmentStore';
 import { clearUploadQueue } from './uploadQueue';
@@ -34,6 +35,29 @@ const SECURE_DATA_KEYS = [
   'pozume.noteLock.retry.all', // globaler Fehlversuch-Zähler
 ];
 
+/**
+ * Klartext-Kopien im App-Cache entfernen. Anhang-Vorschauen (pozume-att-preview-*)
+ * und die ZIP-Exporte (pozume-notizen-*.zip / pozume-anhaenge-*.zip) sind
+ * unverschlüsselt — sie würden sonst nach dem Abmelden/Wechsel des Kontos auf
+ * dem Gerät bleiben (P0-5: kein Zeitfenster mit Restdaten des vorherigen Kontos).
+ * Ausgenommen: pozume-mermaid/ — das ist nur die statische Renderer-Datei ohne
+ * Kontodaten, die während der Sitzung nicht gelöscht werden darf (mermaidRuntime
+ * hält den Pfad für die Laufzeit vor).
+ */
+async function clearCacheCopies(): Promise<void> {
+  try {
+    const dir = FileSystem.cacheDirectory;
+    if (!dir) return;
+    const entries = await FileSystem.readDirectoryAsync(dir);
+    for (const name of entries) {
+      if (!name.startsWith('pozume-') || name === 'pozume-mermaid') continue;
+      try {
+        await FileSystem.deleteAsync(dir + name, { idempotent: true });
+      } catch {}
+    }
+  } catch {}
+}
+
 export async function clearAllLocalData(): Promise<void> {
   try {
     await AsyncStorage.multiRemove(DATA_KEYS);
@@ -48,6 +72,8 @@ export async function clearAllLocalData(): Promise<void> {
   // Heruntergeladene Offline-Anhänge und wartende Uploads entfernen
   await clearOfflineAttachments();
   await clearUploadQueue();
+  // Unverschlüsselte Kopien im Cache (Vorschauen, ZIP-Exporte) entfernen
+  await clearCacheCopies();
   // Verschlüsselungsschlüssel verwerfen — ein neues Konto startet mit neuem Schlüssel
   await clearDataKey();
 }
