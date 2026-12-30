@@ -184,16 +184,46 @@ function pzHtmlToMd(root) {
       if (tag === 'H1' || tag === 'H2' || tag === 'H3') {
         out.push(ind + pzRepeat('#', parseInt(tag.slice(1), 10)) + ' ' + pzSerInline(c).replace(/\\s+$/g, ''));
       } else if (tag === 'BLOCKQUOTE') {
+        // F15: formatBlock(BLOCKQUOTE) lässt den Text direkt im <blockquote> stehen
+        // (kein <p> mehr). Früher wurden nur <p>-Kinder gesammelt — der Rest, also
+        // der ganze Zeilentext, verlor sich und es blieb ein nacktes ">".
         var sub = [];
         (function collect(q) {
           for (var k = 0; k < q.childNodes.length; k++) {
             var cc = q.childNodes[k];
-            if (cc.nodeType === 1 && cc.tagName === 'P') sub.push(pzSerInline(cc).replace(/\\n/g, ' '));
-            else if (cc.nodeType === 1) collect(cc);
+            if (cc.nodeType === 3) {
+              var t = cc.nodeValue.replace(/\\u00a0/g, ' ').replace(/^\\s+|\\s+$/g, '');
+              if (t !== '') sub.push(t);
+            } else if (cc.nodeType !== 1) {
+              continue;
+            } else if (cc.tagName === 'BR') {
+              sub.push('\\n'); // Umbruch im Zitat → eigene "> "-Zeile
+            } else if (cc.tagName === 'P' || cc.tagName === 'DIV') {
+              // Jeder Absatz im Zitat wird zu einer eigenen "> "-Zeile.
+              var qj = '';
+              for (var j = 0; j < cc.childNodes.length; j++) {
+                var cj = cc.childNodes[j];
+                if (cj.nodeType === 1 && cj.tagName === 'BR') qj += '\\n';
+                else qj += pzSerInline(cj);
+              }
+              var qparts = qj.split('\\n');
+              for (var qp = 0; qp < qparts.length; qp++) sub.push('\\n' + qparts[qp]);
+            } else if (/^H[1-3]$/.test(cc.tagName)) {
+              sub.push(pzRepeat('#', parseInt(cc.tagName.slice(1), 10)) + ' ' + pzSerInline(cc).replace(/\\s+$/g, ''));
+            } else {
+              collect(cc);
+            }
           }
         })(c);
-        for (var q = 0; q < sub.length; q++) out.push(ind + '> ' + sub[q]);
-        if (sub.length === 0) out.push(ind + '>');
+        var qlines = sub.join(' ').split('\\n');
+        var any = false;
+        for (var q = 0; q < qlines.length; q++) {
+          var qt = qlines[q].replace(/^\\s+|\\s+$/g, '');
+          if (qt === '') continue;
+          out.push(ind + '> ' + qt);
+          any = true;
+        }
+        if (!any) out.push(ind + '>');
       } else if (tag === 'P' || tag === 'DIV') {
         var joined = '';
         for (var k = 0; k < c.childNodes.length; k++) {
@@ -314,6 +344,60 @@ window.__pzSetMd = function (md) {
   pzEd.innerHTML = pzMdToHtml(md);
   pzLastMd = md;
 };
+/**
+ * F16: Listen selbst aufbauen statt execCommand('insertUnorderedList').
+ * Der Android-WebView führte das Kommando wirkungslos aus (Inhalt unverändert,
+ * Toolbar-Zustand wechselte nicht). Hier wird der Block an der Caret-Position
+ * (P, DIV, Überschrift, Zitat, LISTENPUNKT) in <ul><li> bzw. <ol><li> umhängt;
+ * ist der Punkt bereits in einer Liste derselben Art, wird er wieder ein Absatz.
+ */
+function pzToggleList(ordered) {
+  var sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0) return false;
+  var range = sel.getRangeAt(0);
+  function blockOf(node) {
+    var n = node;
+    while (n && n !== pzEd) {
+      if (n.nodeType === 1 && /^(P|DIV|H1|H2|H3|LI|BLOCKQUOTE)$/.test(n.tagName)) return n;
+      n = n.parentNode;
+    }
+    return null;
+  }
+  var block = blockOf(range.startContainer) || blockOf(range.endContainer);
+  if (!block) return false;
+  var listTag = ordered ? 'OL' : 'UL';
+  var parent = block.parentNode;
+  if (!parent) return false;
+  // Schon ein Punkt dieser Listenart -> zurück in einen Absatz; die Punkte davor
+  // und danach behalten ihre (ggf. geteilte) Liste.
+  if (block.tagName === 'LI' && parent.tagName === listTag) {
+    var kids = Array.prototype.slice.call(parent.childNodes);
+    var p = document.createElement('p');
+    while (block.firstChild) p.appendChild(block.firstChild);
+    if (p.childNodes.length === 0) p.appendChild(document.createElement('br'));
+    var before = document.createElement(listTag), after = document.createElement(listTag), seen = false;
+    kids.forEach(function (n) {
+      if (n === block) { seen = true; return; }
+      (seen ? after : before).appendChild(n);
+    });
+    parent.parentNode.insertBefore(p, parent);
+    if (before.childNodes.length > 0) parent.parentNode.insertBefore(before, p);
+    if (after.childNodes.length > 0) parent.parentNode.insertBefore(after, p.nextSibling);
+    parent.parentNode.removeChild(parent);
+    var r0 = document.createRange(); r0.selectNodeContents(p); r0.collapse(false);
+    sel.removeAllRanges(); sel.addRange(r0);
+    return true;
+  }
+  var list = document.createElement(listTag);
+  var li = document.createElement('li');
+  while (block.firstChild) li.appendChild(block.firstChild);
+  if (li.childNodes.length === 0) li.appendChild(document.createElement('br'));
+  list.appendChild(li);
+  parent.replaceChild(list, block);
+  var r = document.createRange(); r.selectNodeContents(li); r.collapse(false);
+  sel.removeAllRanges(); sel.addRange(r);
+  return true;
+}
 window.__pzCmd = function (name, arg) {
   pzEd.focus();
   var ok;
@@ -323,8 +407,8 @@ window.__pzCmd = function (name, arg) {
     case 'code': pzWrapCode(); pzPostState(); return;
     case 'h2': ok = document.execCommand('formatBlock', false, 'H2'); break;
     case 'quote': ok = document.execCommand('formatBlock', false, 'BLOCKQUOTE'); break;
-    case 'ul': ok = document.execCommand('insertUnorderedList'); break;
-    case 'ol': ok = document.execCommand('insertOrderedList'); break;
+    case 'ul': ok = pzToggleList(false); if (!ok) ok = document.execCommand('insertUnorderedList'); break;
+    case 'ol': ok = pzToggleList(true); if (!ok) ok = document.execCommand('insertOrderedList'); break;
     case 'codeblock': ok = document.execCommand('insertHTML', false, '<pre>&nbsp;</pre><p><br></p>'); break;
     case 'mermaid': pzInsertMermaid(); pzPostState(); return;
     case 'editable': pzEd.contentEditable = (arg === 'yes') ? 'true' : 'false'; pzPostState(); return;
